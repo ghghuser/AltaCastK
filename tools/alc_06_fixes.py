@@ -5,6 +5,9 @@ alc_06_fixes.py - 追加の修正 (AltaCast)。05 の後に適用する
   1. Comment    接続中も Comment を編集できる (配信には送らない)
   2. 証明書     保存した指紋と違う証明書が来たら、新しい証明書を信頼するか確認する (標準は「いいえ」)
   3. AAC        一時バッファを広げ、上限を超えて書かない
+  4. メーター    起動時、メーターの準備前に録音の音量を渡さない
+  5. 一覧        起動・追加・削除・並び替えの直後にチェックと各列を表示する
+  6. WAV         WAV 録音も書くたびにファイルへ書き出す
 
 使い方:  python tools/alc_06_fixes.py trunk/AltaCast/src
 冪等。アンカーが見つからなければエラーで停止。
@@ -74,6 +77,63 @@ def fix_fifo(t):
                     lambda m: "for (int i = 0; i < numsamples && currentFIFO < (int) (g->samplesInput * 64); i++)", "fifo limit")
 
 
+# 一覧: 起動・追加・削除・並び替えの直後に、チェックと各列を埋める (1秒のタイマーを待たない)
+def fix_list(t):
+    mark = TAG + ": list"
+    if mark in t:
+        return t
+
+    def call(m):
+        return m.group(1) + "UpdateExtraColumns();   /* " + mark + " */\n"
+
+    # startup
+    t = sub_once(t, r"altacast_init\(\s*g\[i\]\s*\);\n[ \t]*\}\n(?=\s*int\s+count = 0;)",
+                 lambda m: m.group(0) + "\n    UpdateExtraColumns();   /* " + mark + " */\n", "list startup")
+    # add
+    t = sub_once(t, r"(?m)^([ \t]*)altacast_init\(\s*g\[orig_index\]\s*\);\n",
+                 lambda m: m.group(0) + call(m), "list add")
+    # delete
+    t = sub_once(t, r"(?m)^([ \t]*)gMain\.gNumEncoders--;[^\n]*\n[ \t]*for\s*\([^\n]*\n(?:[ \t]*\{\n)?[ \t]*altacast_init\(\s*g\[i\]\s*\);\n[ \t]*\}\n",
+                 lambda m: m.group(0) + call(m), "list delete")
+    # move up / down
+    return sub_once(t, r"(?m)^([ \t]*)(?=m_Encoders\.SetItemState\(b, LVIS_SELECTED)",
+                    lambda m: m.group(1) + "UpdateExtraColumns();   /* " + mark + " */\n" + m.group(1), "list move")
+
+
+# メーターの準備ができるまで、録音の音量をメーターに渡さない
+def fix_meter(t):
+    mark = TAG + ": meter"
+    if mark in t:
+        return t
+    t = sub_once(
+        t,
+        r"(?m)^void UpdatePeak\(int peakL, int peakR\) \{\n",
+        lambda m: "/* " + mark + ": recording starts before the level meter is created */\n"
+        "static volatile LONG\ts_peakReady = 0;\n\n" + m.group(0) + "\tif (!s_peakReady) {\n\t\treturn;\n\t}\n",
+        "meter guard",
+    )
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*)s_meterReady = true;\n",
+        lambda m: m.group(0) + m.group(1) + "InterlockedExchange(&s_peakReady, 1);   /* " + mark + " */\n",
+        "meter ready",
+    )
+
+
+# WAV の録音も書くたびに書き出す
+def fix_wav_flush(t):
+    mark = TAG + ": wavflush"
+    if mark in t:
+        return t
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*)fwrite\(int_samples, sizeofData, 1, g->gSaveFile\);\n",
+        lambda m: m.group(0) + m.group(1) + "fflush(g->gSaveFile);\t/* " + mark + ": keep the WAV data current */\n",
+        "wav flush",
+    )
+
+
+patch_file("MainWindow.cpp", lambda t: fix_list(fix_meter(t)))
 patch_file("BasicSettings.cpp", fix_comment)
-patch_file("libaltacast/libaltacast.cpp", lambda t: fix_fifo(fix_cert(t)))
+patch_file("libaltacast/libaltacast.cpp", lambda t: fix_wav_flush(fix_fifo(fix_cert(t))))
 print(TAG + ": done")
