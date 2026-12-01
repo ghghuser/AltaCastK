@@ -16,6 +16,8 @@ alc_06_fixes.py - 追加の修正 (AltaCast)。05 の後に適用する
   12. 返事の確認   Icecast2 の接続の返事 (200 OK) を確認してから接続成功にする
   13. 再接続の上限 自動再接続は 180 回まで。残り回数を状態欄に表示
   14. 再接続タイマー 下の Disconnect を押した後も、個別の接続は自動再接続する
+  15. 短い録音の削除 サーバーに切られた時、録音が1秒未満ならそのファイルを削除する
+  16. 接続の間隔 同じ接続先 (サーバー・ポート・マウント) は、前の接続から3秒空けてつなぐ
 
 使い方:  python tools/alc_06_fixes.py trunk/AltaCast/src
 冪等。アンカーが見つからなければエラーで停止。
@@ -661,11 +663,111 @@ def fix_timer(t):
     )
 
 
-patch_file("MainWindow.cpp", lambda t: fix_timer(fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_meter(t))))))))
+
+TICK_CODE = r"""/* @TAG@: shortrec: milliseconds since start (0 where there is no clock) */
+static unsigned long acTick(void) {
+#ifdef WIN32
+	return (unsigned long) GetTickCount() | 1;
+#else
+	return 0;
+#endif
+}
+
+"""
+
+
+def fix_shortrec_h(t):
+    mark = TAG + ": shortrec"
+    if mark in t:
+        return t
+    return sub_once(t, r"(?m)^([ \t]*)int[ \t]+gRecError;[^\n]*\n",
+                    lambda m: m.group(0) + m.group(1) + "char_t\tgSaveName[1024];\t/* " + mark + ": the file being recorded and when it was opened */\n"
+                    + m.group(1) + "unsigned long\tgSaveTick;\n", "short rec members")
+
+
+def fix_shortrec(t):
+    mark = TAG + ": shortrec"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^int openArchiveFile\(altacastGlobals \*g\) \{\n", lambda m: TICK_CODE.replace("@TAG@", TAG) + m.group(0), "tick helper")
+    t = sub_once(t, r"\tg->gRecError = 0;\n(?=\n\tif\(g->gSaveAsWAV\) \{\n\t\tint nch = 2;)",
+                 lambda m: m.group(0) + "\tstrncpy(g->gSaveName, outFilename, sizeof(g->gSaveName) - 1);\t/* " + mark + " */\n"
+                 "\tg->gSaveName[sizeof(g->gSaveName) - 1] = '\\000';\n\tg->gSaveTick = acTick();\n", "remember file")
+    t = sub_once(t, r"(?m)^(void closeArchiveFile\(altacastGlobals \*g\) \{\n\tg->gRecError = 0;\n)", lambda m: m.group(1) + "\tg->gSaveTick = 0;\n", "close resets time")
+    return sub_once(
+        t,
+        r"\tdisconnectFromServer\(g\);\n\tif\(g->gForceStop\) \{\n\t\tg->gForceStop = 0;\n\t\treturn 0;\n\t\}\n",
+        lambda m: "\t/* " + mark + ": a recording the server cut off within a second is only the start of a refused connection */\n"
+        "\tchar_t\tshortName[1024] = \"\";\n\n"
+        "\tif(g->gSaveFile && g->gSaveTick != 0 && acTick() - g->gSaveTick < 1000) {\n"
+        "\t\tstrncpy(shortName, g->gSaveName, sizeof(shortName) - 1);\n\t}\n\n"
+        + m.group(0) +
+        "\tif(shortName[0] != '\\000') {\n"
+        "\t\tremove(shortName);\n"
+        "\t\tLogMessage(g,LOG_INFO, \"Removed %s (the server closed the connection within 1 second)\", shortName);\n"
+        "\t}\n\n",
+        "short recording",
+    )
+
+
+WAIT_CODE = r"""/* @TAG@: samedest: connects to the same server, port and mount point are started one after another, with a pause,
+ * so that the server has registered the first one when the second asks (otherwise it can accept both and cut one) */
+static void AcWaitSameDest(int i) {
+	DWORD	start = GetTickCount();
+
+	while (GetTickCount() - start < 15000 && !s_connCancel[i] && !s_connAllCancel) {
+		int		wait = 0;
+		DWORD	now = GetTickCount();
+		int		j;
+
+		for (j = 0; j < MAX_ENCODERS && j < @COUNT@; j++) {
+			if (j == i || @NULL@) {
+				continue;
+			}
+			if (@COND@) {
+				continue;
+			}
+			if (s_connBusy[j] && s_connSeq[j] < s_connSeq[i]) {
+				wait = 1;	/* it started first: let it finish */
+			}
+			else if (@CONN@ && now - (DWORD) s_connDone[j] < 3000) {
+				wait = 1;	/* it has just connected: give the server 3 seconds */
+			}
+		}
+		if (!wait) {
+			break;
+		}
+		Sleep(100);
+	}
+}
+
+"""
+
+
+def fix_samedest(t):
+    mark = TAG + ": samedest"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^static volatile LONG s_retryCount\[MAX_ENCODERS\];[^\n]*\n",
+                 lambda m: m.group(0) + "static volatile LONG s_connSeq[MAX_ENCODERS];    /* " + mark + ": order in which the connects started */\n"
+                 "static volatile LONG s_connSeqNext = 0;\n"
+                 "static volatile LONG s_connDone[MAX_ENCODERS];   /* GetTickCount() when the last connect attempt ended */\n", "samedest members")
+    code = WAIT_CODE.replace("@TAG@", TAG).replace("@COUNT@", "gMain.gNumEncoders").replace("@NULL@", "g[j] == NULL").replace("@COND@", "_stricmp(g[j]->gServer, g[i]->gServer) != 0 || strcmp(g[j]->gPort, g[i]->gPort) != 0 || strcmp(g[j]->gMountpoint, g[i]->gMountpoint) != 0").replace("@CONN@", "g[j]->weareconnected")
+    t = sub_once(t, r"(?m)^/\* [a-z]+_ui: connguard: connect one encoder", lambda m: code + m.group(0), "samedest function")
+    t = sub_once(t, r"\tInterlockedExchange\(&s_connCancel\[i\], 0\);\n\tif \(!g\[i\]->weareconnected\) \{\n",
+                 lambda m: "\tInterlockedExchange(&s_connCancel[i], 0);\n"
+                 "\tInterlockedExchange(&s_connSeq[i], InterlockedIncrement(&s_connSeqNext));\t/* " + mark + " */\n"
+                 "\tAcWaitSameDest(i);\n" + "\tif (!g[i]->weareconnected && !s_connCancel[i]) {\n", "samedest wait")
+    return sub_once(t, r"\tInterlockedExchange\(&s_connBusy\[i\], 0\);\n\}\n",
+                    lambda m: "\tInterlockedExchange(&s_connDone[i], (LONG) GetTickCount());\n" + m.group(0), "samedest done")
+
+
+
+patch_file("MainWindow.cpp", lambda t: fix_samedest(fix_timer(fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_meter(t)))))))))
 patch_file("MainWindow.h", fix_copy_h)
 patch_file("resource.h", fix_copy_res)
 patch_file("altacast.rc", fix_copy_rc)
-patch_file("libaltacast/libaltacast.h", lambda t: fix_record_h(fix_lock_h(t)))
+patch_file("libaltacast/libaltacast.h", lambda t: fix_shortrec_h(fix_record_h(fix_lock_h(t))))
 patch_file("BasicSettings.cpp", fix_comment)
-patch_file("libaltacast/libaltacast.cpp", lambda t: fix_reply(fix_record(fix_lock_cpp(fix_wav_flush(fix_fifo(fix_cert(t)))))))
+patch_file("libaltacast/libaltacast.cpp", lambda t: fix_shortrec(fix_reply(fix_record(fix_lock_cpp(fix_wav_flush(fix_fifo(fix_cert(t))))))))
 print(TAG + ": done")
