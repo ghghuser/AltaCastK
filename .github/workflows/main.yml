@@ -42,6 +42,9 @@ jobs:
       - name: Apply patch 6 - extra fixes
         run: python tools/alc_06_fixes.py trunk/AltaCast/src
 
+      - name: Apply patch 7 - TLS client certificate
+        run: python tools/alc_07_clientcert.py trunk/AltaCast/src
+
       - name: Patch sources for modern toolchain
         working-directory: trunk/AltaCast/src
         shell: pwsh
