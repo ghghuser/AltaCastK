@@ -32,6 +32,18 @@ P.init(TAG)
 from patchlib import sub_once, sub_n, patch_file, c_wide  # noqa: E402
 
 
+def fix_enc_limit(t):
+    mark = TAG + ": enclimit"
+    if mark in t:
+        return t
+    # the encoder arrays hold MAX_ENCODERS entries: a larger (or negative) NumEncoders in the cfg writes outside them
+    return sub_once(t, r"(?m)^[ \t]*g->gNumEncoders = GetConfigVariable[^\n]*\"NumEncoders\"[^\n]*\n",
+                    lambda m: m.group(0) +
+                    "\t/* " + mark + " */\n"
+                    "\tif (g->gNumEncoders < 0) g->gNumEncoders = 0;\n"
+                    "\tif (g->gNumEncoders > MAX_ENCODERS) g->gNumEncoders = MAX_ENCODERS;\n", "enclimit")
+
+
 # 1. Comment は接続中も編集できる
 def fix_comment(t):
     mark = TAG + ": comment"
@@ -801,5 +813,5 @@ patch_file("resource.h", fix_copy_res)
 patch_file("altacast.rc", fix_copy_rc)
 patch_file("libaltacast/libaltacast.h", lambda t: fix_shortrec_h(fix_record_h(fix_lock_h(t))))
 patch_file("BasicSettings.cpp", fix_comment)
-patch_file("libaltacast/libaltacast.cpp", lambda t: fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_lock_cpp(fix_wav_flush(fix_fifo(fix_cert(t)))))))))
+patch_file("libaltacast/libaltacast.cpp", lambda t: fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_lock_cpp(fix_wav_flush(fix_fifo(fix_cert(t))))))))))
 print(TAG + ": done")
