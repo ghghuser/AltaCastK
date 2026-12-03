@@ -145,6 +145,38 @@ def fix_wav_flush(t):
     )
 
 
+# AT: WAV の録音は、約10秒ごとにヘッダー (長さ) も書き直す (異常終了しても長さ 0 の WAV にならない)
+def fix_wav_hdr(t):
+    mark = TAG + ": wavhdr"
+    if mark in t:
+        return t
+    t = sub_once(
+        t,
+        r"(?m)^(void closeArchiveFile\(altacastGlobals \*g\) \{\n)",
+        lambda m: (
+            "/* " + mark + ": rewrite the WAV header (lengths) about every 10 seconds, so that a file left by a crash is not a 0-length WAV */\n"
+            "static void acWavSync(altacastGlobals *g, int added) {\n"
+            "\tif(g->gSaveFile && g->written > 0 && (g->written / 1764000L) != ((g->written - added) / 1764000L)) {\n"
+            "\t\tstruct wavhead\th = wav_header;\n\n"
+            "\t\th.length = GUINT32_TO_LE(g->written + sizeof(struct wavhead) - 8);\n"
+            "\t\th.data_length = GUINT32_TO_LE(g->written);\n"
+            "\t\tfseek(g->gSaveFile, 0, SEEK_SET);\n"
+            "\t\tfwrite(&h, sizeof(struct wavhead), 1, g->gSaveFile);\n"
+            "\t\tfflush(g->gSaveFile);\n"
+            "\t\tfseek(g->gSaveFile, 0, SEEK_END);\n"
+            "\t}\n"
+            "}\n\n" + m.group(1)
+        ),
+        "wavhdr helper",
+    )
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*)g->written \+= sizeofData;\n",
+        lambda m: m.group(0) + m.group(1) + "acWavSync(g, sizeofData);\t/* " + mark + " */\n",
+        "wavhdr call",
+    )
+
+
 COPY_NAMES = {"@COUNT@": "gMain.gNumEncoders", "@ENC@": "g", "@NAME@": "gServName", "@CFG@": "gConfigFileName",
               "@DEFCFG@": "altacast", "@LOG@": "gLogFile", "@SETLOG@": "setgLogFile(g[n], logName)", "@WRITE@": "writeConfigFile(g[n])", "@INIT@": "altacast_init"}
 
@@ -769,5 +801,5 @@ patch_file("resource.h", fix_copy_res)
 patch_file("altacast.rc", fix_copy_rc)
 patch_file("libaltacast/libaltacast.h", lambda t: fix_shortrec_h(fix_record_h(fix_lock_h(t))))
 patch_file("BasicSettings.cpp", fix_comment)
-patch_file("libaltacast/libaltacast.cpp", lambda t: fix_shortrec(fix_reply(fix_record(fix_lock_cpp(fix_wav_flush(fix_fifo(fix_cert(t))))))))
+patch_file("libaltacast/libaltacast.cpp", lambda t: fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_lock_cpp(fix_wav_flush(fix_fifo(fix_cert(t)))))))))
 print(TAG + ": done")

@@ -7,6 +7,7 @@ alc_02_stability.py - 安定性の修正 (AltaCast)
     2. パスワード     URLize が元の文字列を壊す問題 (コピーをエンコードする方式に)
                       送信用 / 曲名用 / パスワード用のバッファも拡大
     3. 録音復旧       デバイスが失われたら 3秒おき・最大20回まで再オープン
+                      入力が動いたままデータが 15秒来ない場合も、同じ再オープン (ミュートは無音データが来るので対象外)
                       約4GB に達する前に録音を自動再起動 (3時間バグ対策)
   [接続中のクラッシュ防止]
     4. 接続中ロック   接続中は Encoder Type / Bitrate / Quality / Samplerate /
@@ -43,6 +44,9 @@ RETRY_INTERVAL_MS = 3000        # wait between two attempts to re-open the devic
 
 
 MAX_TRIES = 20                  # attempts in a row before giving up (20 x 3 s = about 1 minute)
+
+
+WATCHDOG_MS = 15000             # recording input "active" but no data for this long -> treat as lost and re-open it
 
 
 ENABLE_LONG_RUN_RESTART = True  # restart recording before the 4 GB limit ("3 hour bug")
@@ -151,6 +155,27 @@ LONG_RUN_RESTART_CODE = """
 #endif"""
 
 
+WATCHDOG_CODE = """
+			/* altacast_stability: recording watchdog. The channel is still "active" but the input sent no data
+			 * (a muted input still sends silence, so this is not triggered by mute). */
+			if(GetTickCount() - altacastRecLastData >= ALTACAST_REC_WD_MS) {
+				if(wdTries < ALTACAST_REC_MAX_TRIES) {
+					wdTries++;
+					generalStatusCallback((void *) "Recording input sent no data for %(sec)d seconds - restarting it");
+					stopRecording();
+					startRecording(m_CurrentInputCard);
+					altacastRecLastData = GetTickCount();
+				}
+				else if(wdTries == ALTACAST_REC_MAX_TRIES) {
+					wdTries++;
+					generalStatusCallback((void *) "Recording input still sent no data - gave up restarting. Select the device again to resume.");
+				}
+			}
+			else {
+				wdTries = 0;
+			}"""
+
+
 REC_BLOCK = """#ifdef ALTACASTSTANDALONE
 	/*
 	 * altacast_stability: recording device recovery.
@@ -162,12 +187,14 @@ REC_BLOCK = """#ifdef ALTACASTSTANDALONE
 	 */
 #define ALTACAST_REC_RETRY_MS	%(retry)d
 #define ALTACAST_REC_MAX_TRIES	%(tries)d
+#define ALTACAST_REC_WD_MS	%(wdms)d
 	if(nIDEvent == 73) {
 		static int		recTries = 0;
+		static int		wdTries = 0;
 		static DWORD	recLastTry = 0;
 
 		if(BASS_ChannelIsActive(inRecHandle) != BASS_ACTIVE_STOPPED) {
-			recTries = 0;%(longrun)s
+			recTries = 0;%(longrun)s%(wd)s
 		}
 		else if(recTries < ALTACAST_REC_MAX_TRIES &&
 				(recTries == 0 || GetTickCount() - recLastTry >= ALTACAST_REC_RETRY_MS)) {
@@ -183,13 +210,24 @@ REC_BLOCK = """#ifdef ALTACASTSTANDALONE
 	}
 #undef ALTACAST_REC_RETRY_MS
 #undef ALTACAST_REC_MAX_TRIES
+#undef ALTACAST_REC_WD_MS
 #endif
 
 """ % {
     "retry": RETRY_INTERVAL_MS,
     "tries": MAX_TRIES,
+    "wdms": WATCHDOG_MS,
     "longrun": (LONG_RUN_RESTART_CODE if ENABLE_LONG_RUN_RESTART else ""),
+    "wd": WATCHDOG_CODE % {"sec": WATCHDOG_MS // 1000},
 }
+
+
+MARK_WD = "altacast_stability: recording watchdog"
+
+WD_DECL = """/* %s: tick of the last data from the input device */
+static volatile DWORD	altacastRecLastData = 0;
+
+""" % MARK_WD
 
 
 COUNTER_DECL = """/*
@@ -240,8 +278,20 @@ def fix_recording(t):
             lambda m: m.group(1) + COUNTER_RESET,
             "MainWindow.cpp BASS_RecordStart",
         )
-    print("altacast_stability: recording recovery added (retry every %d ms, max %d tries)"
-          % (RETRY_INTERVAL_MS, MAX_TRIES))
+    t = sub_once(
+        t,
+        r"(BOOL CALLBACK BASSwaveInputProc\(HRECORD handle, const void \*buffer, DWORD length, void \*user\) \{\n)",
+        lambda m: WD_DECL + m.group(1) + "\taltacastRecLastData = GetTickCount();\t/* " + MARK_WD + " */\n",
+        "MainWindow.cpp BASSwaveInputProc (watchdog)",
+    )
+    t = sub_once(
+        t,
+        r"([ \t]*inRecHandle = BASS_RecordStart\(44100, 2, 0, &BASSwaveInputProc, NULL\);\n)",
+        lambda m: m.group(1) + "\taltacastRecLastData = GetTickCount();\t/* " + MARK_WD + " */\n",
+        "MainWindow.cpp BASS_RecordStart (watchdog)",
+    )
+    print("altacast_stability: recording recovery added (retry every %d ms, max %d tries, watchdog %d ms)"
+          % (RETRY_INTERVAL_MS, MAX_TRIES, WATCHDOG_MS))
     if ENABLE_LONG_RUN_RESTART:
         print("altacast_stability: long-run restart added (limit %s bytes)" % LONG_RUN_LIMIT_BYTES)
     return t
