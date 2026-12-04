@@ -962,11 +962,28 @@ def fix_newname(t):
                     lambda m: "g->gSaveFile = acFopenNew(outFilename, sizeof(outFilename));\t/* " + mark + " */", "newname call")
 
 
+# FLAC: 送信失敗で切断する (BF) / 前の接続の残りデータを次の接続と録音に書かない (BG)
+def fix_flacsend(t):
+    mark = TAG + ": flacsend"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(int sentbytes = sendToServer\(g, g->gSCSocket, \(char_t \*\) buffer, bytes, CODEC_TYPE\);)",
+                 lambda m: "if(encoder != g->flacEncoder) {\t/* " + mark + ": the tail of the previous connection is dropped */\n\t\treturn FLAC__STREAM_ENCODER_WRITE_STATUS_OK;\n\t}\n\n\t" + m.group(1), "flac stale")
+    t = sub_once(t, r"if\(sentbytes < 0\) \{\s*g->flacFailure = 1;\s*\}\s*else \{\s*g->flacFailure = 0;\s*\}",
+                 lambda m: "if(sentbytes < 0) {\t/* " + mark + ": stays set until the next connection */\n\t\tg->flacFailure = 1;\n\t}", "flac callback")
+    t = sub_once(t, r"FLAC__stream_encoder_finish\(g->flacEncoder\);\s*FLAC__stream_encoder_delete\(g->flacEncoder\);",
+                 lambda m: "FLAC__StreamEncoder\t*oldEncoder = g->flacEncoder;\n\n\t\t\tg->flacEncoder = NULL;\t/* " + mark + " */\n\t\t\tFLAC__stream_encoder_finish(oldEncoder);\n\t\t\tFLAC__stream_encoder_delete(oldEncoder);", "flac finish")
+    t = sub_once(t, r"FLAC__stream_encoder_set_ogg_serial_number\(g->flacEncoder, rand\(\)\);",
+                 lambda m: m.group(0) + "\n\t\tg->flacFailure = 0;\t/* " + mark + " */", "flac reset")
+    return sub_once(t, r"(if\(g->flacFailure\) \{\s*sentbytes = )0;",
+                    lambda m: m.group(1) + "-1;\t/* " + mark + " */", "flac disconnect")
+
+
 patch_file("MainWindow.cpp", lambda t: fix_samedest(fix_timer(fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_meter(t)))))))))
 patch_file("MainWindow.h", fix_copy_h)
 patch_file("resource.h", fix_copy_res)
 patch_file("altacast.rc", fix_copy_rc)
 patch_file("libaltacast/libaltacast.h", lambda t: fix_shortrec_h(fix_record_h(fix_lock_h(t))))
 patch_file("BasicSettings.cpp", fix_comment)
-patch_file("libaltacast/libaltacast.cpp", lambda t: fix_newname(fix_wav_first(fix_fitname(fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_lock_cpp(fix_wav_flush(fix_fifo(fix_cert(t)))))))))))))
+patch_file("libaltacast/libaltacast.cpp", lambda t: fix_flacsend(fix_newname(fix_wav_first(fix_fitname(fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_lock_cpp(fix_wav_flush(fix_fifo(fix_cert(t))))))))))))))
 print(TAG + ": done")
