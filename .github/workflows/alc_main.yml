@@ -36,17 +36,11 @@ jobs:
       - name: Apply patch 4 - UI (list columns, window resize, meters, Live Recording volume, comment)
         run: python tools/alc_04_ui.py trunk/AltaCast/src
 
-      - name: Apply patch 5 - TLS (HTTPS)
+      - name: Apply patch 5 - TLS (HTTPS, server and client certificate)
         run: python tools/alc_05_tls.py trunk/AltaCast/src
 
-      - name: Apply patch 6 - extra fixes
+      - name: Apply patch 6 - extra fixes and lock while connected
         run: python tools/alc_06_fixes.py trunk/AltaCast/src
-
-      - name: Apply patch 7 - TLS client certificate
-        run: python tools/alc_07_clientcert.py trunk/AltaCast/src
-
-      - name: Apply patch 8 - lock the destination and Save as WAV while connected
-        run: python tools/alc_08_connlock.py trunk/AltaCast/src
 
       - name: Patch sources for modern toolchain
         working-directory: trunk/AltaCast/src
