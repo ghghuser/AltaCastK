@@ -1,27 +1,44 @@
 #!/usr/bin/env python3
 """
-alc_06_fixes.py - 追加の修正 (AltaCast)。05 の後に適用する
+alc_06_fixes.py - 追加の修正と、接続中の固定 (AltaCast)。05 の後に適用する
 
-  1. Comment    接続中も Comment を編集できる (配信には送らない)
-  2. 証明書     保存した指紋と違う証明書が来たら、新しい証明書を信頼するか確認する (標準は「いいえ」)
-  3. AAC        一時バッファを広げ、上限を超えて書かない
-  4. メーター    起動時、メーターの準備前に録音の音量を渡さない
-  5. 一覧        起動・追加・削除・並び替えの直後にチェックと各列を表示する
-  6. WAV         WAV 録音も書くたびにファイルへ書き出す
-  7. 切断        音声処理が終わるのを待ってから、エンコーダーと録音ファイルを後片付けする
-  8. コピー      右クリックメニュー Copy でエンコーダー設定を複製する
-  9. ログ名      標準のログ名は番号に追従。コピー先の独自の名前は末尾に番号
-  10. 録音先      フォルダがなければ作る。開けない時は画面に REC ERROR
-  11. 0秒録音     音声データを送る時にだけ録音ファイルを開く
-  12. 返事の確認   Icecast2 の接続の返事 (200 OK) を確認してから接続成功にする
-  13. 再接続の上限 自動再接続は 180 回まで。残り回数を状態欄に表示
-  14. 再接続タイマー 下の Disconnect を押した後も、個別の接続は自動再接続する
-  15. 短い録音の削除 サーバーに切られた時、録音が1秒未満ならそのファイルを削除する
-  16. 接続の間隔 同じ接続先 (サーバー・ポート・マウント) は、前の接続から2秒空けてつなぐ
-  17. 台数の上限   cfg の NumEncoders を 0～10 に直して読み込む
-  18. 長い録音名   開けない長さの録音ファイル名は切って「~番号」を付ける
-  19. WAV の最初   WAV の録音は、最初の音声を書く前にファイルを開く
-  20. 上書き防止   同じ名前の録音があれば「_2」「_3」を付ける
+  下の番号は、このファイル内の見出しの番号と同じ。
+
+  [1. 接続・切断・再接続]
+    * 切断        音声処理が終わるのを待ってから、エンコーダーと録音ファイルを後片付けする
+    * 返事の確認   Icecast2 の接続の返事 (200 OK) を確認してから接続成功にする
+    * 再接続の上限 自動再接続は 180 回まで。残り回数を状態欄に表示
+    * 再接続タイマー 下の Disconnect を押した後も、個別の接続は自動再接続する
+    * 接続の間隔   同じ接続先 (サーバー・ポート・マウント) は、前の接続から2秒空けてつなぐ
+    * FLAC        送信に失敗したら切断する。前の接続の残りデータは次の接続と録音に書かない
+
+  [2. 接続中に編集できる項目]
+    * Comment は接続中も編集できる (配信には送らない)
+    * 接続先 (Server / Port / Mount / Password / Server Type / Use TLS / Client Cert と Select...) と
+      Advanced Settings の「WAV で保存」は、接続中は灰色にし、OK を押しても元の値に戻す
+      (切断すると編集できる状態に戻る。設定ウィンドウを開いたままでも同じ)
+    * YP 欄・Joint Stereo・録音フォルダ・ログ・再接続秒数は固定しない
+
+  [3. 録音: ログ名、ファイルを開く時と場所]
+    * ログ名       標準のログ名は番号に追従。コピー先の独自の名前は末尾に番号
+    * 録音先       フォルダがなければ作る。開けない時は画面に REC ERROR
+    * 0秒録音      音声データを送る時にだけ録音ファイルを開く
+
+  [4. 録音: ファイル名と中身]
+    * 短い録音の削除 サーバーに切られた時、録音が1秒未満ならそのファイルを削除する
+    * 長い録音名    開けない長さの録音ファイル名は切って「~番号」を付ける
+    * 上書き防止    同じ名前の録音があれば「_2」「_3」を付ける
+    * WAV の最初    WAV の録音は、最初の音声を書く前にファイルを開く
+    * WAV の書き出し 書くたびに書き出し、約10秒ごとにヘッダー (長さ) も書き直す
+
+  [5. エンコーダー一覧]
+    * 表示         起動・追加・削除・並び替えの直後にチェックと各列を表示する
+    * コピー       右クリックメニュー Copy でエンコーダー設定を複製する
+    * 台数の上限   cfg の NumEncoders を 0～10 に直して読み込む
+
+  [6. メーターと AAC]
+    * メーター     起動時、メーターの準備前に録音の音量を渡さない
+    * AAC          一時バッファを広げ、上限を超えて書かない
 
 使い方:  python tools/alc_06_fixes.py trunk/AltaCast/src
 冪等。アンカーが見つからなければエラーで停止。
@@ -33,297 +50,12 @@ import patchlib as P
 
 TAG = "altacast_fixes"
 P.init(TAG)
-from patchlib import sub_once, sub_n, patch_file, c_wide  # noqa: E402
+from patchlib import fail, sub_once  # noqa: E402
 
 
-def fix_enc_limit(t):
-    mark = TAG + ": enclimit"
-    if mark in t:
-        return t
-    # the encoder arrays hold MAX_ENCODERS entries: a larger (or negative) NumEncoders in the cfg writes outside them
-    return sub_once(t, r"(?m)^[ \t]*g->gNumEncoders = GetConfigVariable[^\n]*\"NumEncoders\"[^\n]*\n",
-                    lambda m: m.group(0) +
-                    "\t/* " + mark + " */\n"
-                    "\tif (g->gNumEncoders < 0) g->gNumEncoders = 0;\n"
-                    "\tif (g->gNumEncoders > MAX_ENCODERS) g->gNumEncoders = MAX_ENCODERS;\n", "enclimit")
-
-
-# 1. Comment は接続中も編集できる
-def fix_comment(t):
-    mark = TAG + ": comment"
-    if mark in t:
-        return t
-    return sub_once(
-        t,
-        r"[ \t]*/\* altacast_ui: comment: locked while connected[^\n]*\n[ \t]*\{\n(?:[^\n]*\n){2}[ \t]*\}\n",
-        lambda m: "\t/* " + mark + ": the comment stays editable while connected */\n",
-        "comment lock",
-    )
-
-
-# 2. 保存した指紋と違う証明書
-CHANGED_MSG = (
-    "保存してある証明書と違う証明書が届きました。\n\n"
-    "サーバー: %ls\n保存した指紋:\n%ls\n今回の指紋:\n%ls\n\n"
-    "サーバーの証明書を更新した場合は変わります。心当たりがない場合は、偽のサーバーの可能性があるので「いいえ」を選んでください。\n\n"
-    "新しい証明書を信頼して、以後この証明書だけを許可しますか？"
-)
-
-
-def fix_cert(t):
-    mark = TAG + ": cert"
-    if mark in t:
-        return t
-    # no more silent refusal: only log, then ask like the first time (but with the old fingerprint shown)
-    t = sub_once(
-        t,
-        r"(if \(g->gTLSPinned\[0\] != '\\000'\) \{\n[^\n]*LOG_ERROR[^\n]*\n)[ \t]*return 0;\n",
-        lambda m: m.group(1).replace("To trust a new certificate, delete ServerTLSTrustedCert in the config file.", "Asking whether to trust it."),
-        "cert pinned",
-    )
-    new = (
-        "\t/* " + mark + ": a different certificate than the trusted one */\n"
-        "\tif (g->gTLSPinned[0] != '\\000') {\n"
-        "\t\tWCHAR\twold[100];\n"
-        "\t\tMultiByteToWideChar(CP_ACP, 0, g->gTLSPinned, -1, wold, 99);\n"
-        "\t\twold[99] = 0;\n"
-        '\t\t_snwprintf(msg, 1499, L"' + c_wide(CHANGED_MSG) + '", whost, wold, wfp);\n'
-        "\t\tmsg[1499] = 0;\n"
-        "\t}\n"
-    )
-    return sub_once(t, r"(?m)^[ \t]*answer = MessageBoxW\(", lambda m: new + m.group(0), "cert message")
-
-
-# 3. AAC の一時バッファ
-def fix_fifo(t):
-    mark = TAG + ": fifo"
-    if mark in t:
-        return t
-    t = sub_once(t, r"(g->samplesInput \* sizeof\(\s*float\s*\) \* )16\b",
-                 lambda m: m.group(1) + "64 /* " + mark + " */", "fifo size")
-    return sub_once(t, r"for\s*\(\s*int i = 0; i < numsamples; i\+\+\s*\)(?=\s*\{\s*g->faacFIFO\[currentFIFO\])",
-                    lambda m: "for (int i = 0; i < numsamples && currentFIFO < (int) (g->samplesInput * 64); i++)", "fifo limit")
-
-
-# 一覧: 起動・追加・削除・並び替えの直後に、チェックと各列を埋める (1秒のタイマーを待たない)
-def fix_list(t):
-    mark = TAG + ": list"
-    if mark in t:
-        return t
-
-    def call(m):
-        return m.group(1) + "UpdateExtraColumns();   /* " + mark + " */\n"
-
-    # startup
-    t = sub_once(t, r"altacast_init\(\s*g\[i\]\s*\);\n[ \t]*\}\n(?=\s*int\s+count = 0;)",
-                 lambda m: m.group(0) + "\n    UpdateExtraColumns();   /* " + mark + " */\n", "list startup")
-    # add
-    t = sub_once(t, r"(?m)^([ \t]*)altacast_init\(\s*g\[orig_index\]\s*\);\n",
-                 lambda m: m.group(0) + call(m), "list add")
-    # delete
-    t = sub_once(t, r"(?m)^([ \t]*)gMain\.gNumEncoders--;[^\n]*\n[ \t]*for\s*\([^\n]*\n(?:[ \t]*\{\n)?[ \t]*altacast_init\(\s*g\[i\]\s*\);\n[ \t]*\}\n",
-                 lambda m: m.group(0) + call(m), "list delete")
-    # move up / down
-    return sub_once(t, r"(?m)^([ \t]*)(?=m_Encoders\.SetItemState\(b, LVIS_SELECTED)",
-                    lambda m: m.group(1) + "UpdateExtraColumns();   /* " + mark + " */\n" + m.group(1), "list move")
-
-
-# メーターの準備ができるまで、録音の音量をメーターに渡さない
-def fix_meter(t):
-    mark = TAG + ": meter"
-    if mark in t:
-        return t
-    t = sub_once(
-        t,
-        r"(?m)^void UpdatePeak\(int peakL, int peakR\) \{\n",
-        lambda m: "/* " + mark + ": recording starts before the level meter is created */\n"
-        "static volatile LONG\ts_peakReady = 0;\n\n" + m.group(0) + "\tif (!s_peakReady) {\n\t\treturn;\n\t}\n",
-        "meter guard",
-    )
-    return sub_once(
-        t,
-        r"(?m)^([ \t]*)s_meterReady = true;\n",
-        lambda m: m.group(0) + m.group(1) + "InterlockedExchange(&s_peakReady, 1);   /* " + mark + " */\n",
-        "meter ready",
-    )
-
-
-# WAV の録音も書くたびに書き出す
-def fix_wav_flush(t):
-    mark = TAG + ": wavflush"
-    if mark in t:
-        return t
-    return sub_once(
-        t,
-        r"(?m)^([ \t]*)fwrite\(int_samples, sizeofData, 1, g->gSaveFile\);\n",
-        lambda m: m.group(0) + m.group(1) + "fflush(g->gSaveFile);\t/* " + mark + ": keep the WAV data current */\n",
-        "wav flush",
-    )
-
-
-# AT: WAV の録音は、約10秒ごとにヘッダー (長さ) も書き直す (異常終了しても長さ 0 の WAV にならない)
-def fix_wav_hdr(t):
-    mark = TAG + ": wavhdr"
-    if mark in t:
-        return t
-    t = sub_once(
-        t,
-        r"(?m)^(void closeArchiveFile\(altacastGlobals \*g\) \{\n)",
-        lambda m: (
-            "/* " + mark + ": rewrite the WAV header (lengths) about every 10 seconds, so that a file left by a crash is not a 0-length WAV */\n"
-            "static void acWavSync(altacastGlobals *g, int added) {\n"
-            "\tif(g->gSaveFile && g->written > 0 && (g->written / 1764000L) != ((g->written - added) / 1764000L)) {\n"
-            "\t\tstruct wavhead\th = wav_header;\n\n"
-            "\t\th.length = GUINT32_TO_LE(g->written + sizeof(struct wavhead) - 8);\n"
-            "\t\th.data_length = GUINT32_TO_LE(g->written);\n"
-            "\t\tfseek(g->gSaveFile, 0, SEEK_SET);\n"
-            "\t\tfwrite(&h, sizeof(struct wavhead), 1, g->gSaveFile);\n"
-            "\t\tfflush(g->gSaveFile);\n"
-            "\t\tfseek(g->gSaveFile, 0, SEEK_END);\n"
-            "\t}\n"
-            "}\n\n" + m.group(1)
-        ),
-        "wavhdr helper",
-    )
-    return sub_once(
-        t,
-        r"(?m)^([ \t]*)g->written \+= sizeofData;\n",
-        lambda m: m.group(0) + m.group(1) + "acWavSync(g, sizeofData);\t/* " + mark + " */\n",
-        "wavhdr call",
-    )
-
-
-COPY_NAMES = {"@COUNT@": "gMain.gNumEncoders", "@ENC@": "g", "@NAME@": "gServName", "@CFG@": "gConfigFileName",
-              "@DEFCFG@": "altacast", "@LOG@": "gLogFile", "@SETLOG@": "setgLogFile(g[n], logName)", "@WRITE@": "writeConfigFile(g[n])", "@INIT@": "altacast_init"}
-
-# エンコーダー設定のコピー (右クリックメニュー Copy)
-COPY_ID = 40090
-
-COPY_CODE = r"""/* @TAG@: copy: stream name for a copy - add " (copy)", " (copy 2)" ... so that it differs from the others.
- * A config value holds 255 bytes, so a long name is cut at a character boundary. */
-static void MakeCopyName(char *name, int size, int self) {
-	char	base[1024] = "";
-	char	cand[1100] = "";
-	int		k;
-
-	strncpy(base, name, sizeof(base) - 1);
-	for (k = 1; k <= MAX_ENCODERS + 1; k++) {
-		char	suffix[32] = "";
-		int		len = 0;
-		int		used = 0;
-		int		i;
-		int		limit;
-
-		if (k == 1) {
-			strcpy(suffix, " (copy)");
-		}
-		else {
-			sprintf(suffix, " (copy %d)", k);
-		}
-		limit = ((size - 1 < 255) ? size - 1 : 255) - (int) strlen(suffix);
-		while (base[len] != '\000') {
-			int step = (IsDBCSLeadByte((BYTE) base[len]) && base[len + 1] != '\000') ? 2 : 1;
-
-			if (len + step > limit) {
-				break;
-			}
-			len += step;
-		}
-		memcpy(cand, base, len);
-		strcpy(cand + len, suffix);
-		for (i = 0; i < @COUNT@ && i < MAX_ENCODERS; i++) {
-			if (i != self && @ENC@[i] != NULL && strcmp(@ENC@[i]->@NAME@, cand) == 0) {
-				used = 1;
-			}
-		}
-		if (!used) {
-			break;
-		}
-	}
-	strncpy(name, cand, size - 1);
-	name[size - 1] = '\000';
-}
-
-/* @TAG@: copy: add a copy of the selected encoder (all its settings) to the end of the list */
-void CMainWindow::OnPopupCopy() {
-	char	from[1100] = "";
-	char	to[1100] = "";
-	int		src;
-	int		n;
-
-	if (ConnectIsPending(this)) {
-		return;
-	}
-	src = m_Encoders.GetNextItem(-1, LVNI_SELECTED);
-	n = @COUNT@;
-	if (src < 0 || src >= n || src >= MAX_ENCODERS || @ENC@[src] == NULL) {
-		return;
-	}
-	if (n >= MAX_ENCODERS) {
-		MessageBox("You cannot add more than 10 encoders.", "Message", MB_OK);
-		return;
-	}
-	const char *cfg = @ENC@[src]->@CFG@;
-	if (cfg[0] == '\000') {
-		cfg = "@DEFCFG@";
-	}
-	_snprintf(from, sizeof(from) - 1, "%s_%d.cfg", cfg, @ENC@[src]->encoderNumber);
-	_snprintf(to, sizeof(to) - 1, "%s_%d.cfg", cfg, n + 1);
-	/* the new encoder reads the file of its number, so put the copy there first */
-	if (!CopyFileA(from, to, FALSE)) {
-		MessageBox("Cannot copy the config file of this encoder.", "Message", MB_OK);
-		return;
-	}
-	OnAddEncoder();
-	if (@COUNT@ != n + 1 || @ENC@[n] == NULL) {
-		return;
-	}
-	MakeCopyName(@ENC@[n]->@NAME@, sizeof(@ENC@[n]->@NAME@), n);
-	@WRITE@;
-	@INIT@(@ENC@[n]);
-	/* not checked: the copy still has the same mount point, so "Connect" must not start it by itself */
-	s_encUnchecked[n] = true;
-	UpdateExtraColumns();
-}
-
-"""
-
-
-def fix_copy_cpp(t):
-    mark = TAG + ": copy"
-    if mark in t:
-        return t
-    code = COPY_CODE.replace("@TAG@", TAG)
-    for k, v in COPY_NAMES.items():
-        code = code.replace(k, v)
-    t = sub_once(t, r"(?m)^void CMainWindow::OnPopupDelete\s*\(\s*\)", lambda m: code + m.group(0), "copy function")
-    return sub_once(t, r"(?m)^([ \t]*)ON_COMMAND\(\s*ID_POPUP_DELETE,\s*OnPopupDelete\s*\)\n",
-                    lambda m: m.group(0) + m.group(1) + "ON_COMMAND(ID_POPUP_COPY, OnPopupCopy)   /* " + mark + " */\n", "copy map")
-
-
-def fix_copy_h(t):
-    mark = TAG + ": copy"
-    if mark in t:
-        return t
-    return sub_once(t, r"(?m)^([ \t]*)afx_msg void OnPopupDelete\s*\(\s*\)\s*;[^\n]*\n",
-                    lambda m: m.group(0) + m.group(1) + "afx_msg void OnPopupCopy();   // " + mark + "\n", "copy declaration")
-
-
-def fix_copy_res(t):
-    if "ID_POPUP_COPY" in t:
-        return t
-    if re.search(r"\b%d\b" % COPY_ID, t):
-        P.fail("resource id %d is already used" % COPY_ID)
-    return sub_once(t, r"(?m)^#define ID_POPUP_DELETE[ \t]+40005[ \t]*\n",
-                    lambda m: m.group(0) + "#define ID_POPUP_COPY                   %d\n" % COPY_ID, "copy id")
-
-
-def fix_copy_rc(t):
-    if "ID_POPUP_COPY" in t:
-        return t
-    return sub_once(t, r'(?m)^([ \t]*)MENUITEM "Configure",[ \t]+ID_POPUP_CONFIGURE[ \t]*\n',
-                    lambda m: m.group(0) + m.group(1) + 'MENUITEM "Copy",                        ID_POPUP_COPY\n', "copy menu")
-
+# ----------------------------------------------------------------------
+# 1. Connect / disconnect / reconnect
+# ----------------------------------------------------------------------
 
 # 切断は、そのエンコーダーの音声処理が終わるのを待ってから後片付けする
 LOCK_CODE = r"""/* altacast_fixes: audiolock: one owner at a time for the encoder and its files: the audio thread while it
@@ -413,6 +145,329 @@ def fix_lock_h(t):
                     lambda m: m.group(0) + m.group(1) + "volatile long\tgAudioOwner;\t/* " + mark + " */\n" + m.group(1) + "int\t\tgAudioDepth;\n", "lock members")
 
 
+REPLY_CODE = r"""/* @TAG@: reply: Icecast2 answers SOURCE with "HTTP/1.x 200 OK" when it accepts the connection.
+   Wait for that answer (the socket has a 10 second receive timeout). 1 = accepted. */
+static int acIcecast2Reply(SOCKET s, char *status, int statusSize) {
+	char	reply[2048];
+	char	line[128];
+	int		len = 0;
+	int		i = 0;
+	DWORD	start = GetTickCount();
+	const char	*p;
+
+	reply[0] = '\000';
+	while (len < (int) sizeof(reply) - 1) {
+		int		n = tlsc_recv(s, reply + len, (int) sizeof(reply) - 1 - len, 0);
+
+		if (n <= 0) {
+			break;
+		}
+		len += n;
+		reply[len] = '\000';
+		if (strstr(reply, "\r\n\r\n") || strstr(reply, "\n\n") || GetTickCount() - start >= 10000) {
+			break;
+		}
+	}
+
+	while (i < (int) sizeof(line) - 1 && reply[i] != '\000' && reply[i] != '\r' && reply[i] != '\n') {
+		line[i] = (reply[i] >= 32 && reply[i] < 127) ? reply[i] : '?';
+		i++;
+	}
+	line[i] = '\000';
+
+	if (!strncmp(line, "OK", 2)) {
+		return 1;
+	}
+	p = strchr(line, ' ');
+	if (!strncmp(line, "HTTP/", 5) && p != NULL && !strncmp(p + 1, "200", 3)) {
+		return 1;
+	}
+	if (line[0] == '\000') {
+		_snprintf(status, statusSize - 1, "No reply from server");
+	}
+	else {
+		_snprintf(status, statusSize - 1, "Server refused: %s", line);
+	}
+	status[statusSize - 1] = '\000';
+	return 0;
+}
+
+"""
+
+
+def fix_reply(t):
+    mark = TAG + ": reply"
+    if mark in t:
+        return t
+    code = REPLY_CODE.replace("@TAG@", TAG)
+    t = sub_once(t, r"(?m)^int connectToServer\(altacastGlobals \*g\) \{\n", lambda m: code + m.group(0), "reply helper")
+    return sub_once(
+        t,
+        r"(?m)^[ \t]*sendToServer\(g, g->gSCSocket, contentString, strlen\(contentString\), HEADER_TYPE\);\n",
+        lambda m: m.group(0) +
+        '\n'
+        '\tif(g->gIcecast2Flag) {\t/* altacast_fixes: reply */\n'
+        '\t\tchar\treason[160] = "";\n'
+        '\n'
+        '\t\tif(!acIcecast2Reply(g->gSCSocket, reason, sizeof(reason))) {\n'
+        '\t\t\tif(g->serverStatusCallback) {\n'
+        '\t\t\t\tg->serverStatusCallback(g, (void *) reason);\n'
+        '\t\t\t}\n'
+        '\n'
+        '\t\t\ttlsc_close(g->gSCSocket);\n'
+        '\t\t\tg->gSCSocket = 0;\n'
+        '\t\t\treturn 0;\n'
+        '\t\t}\n'
+        '\t}\n'
+        ,
+        "reply check",
+    )
+
+
+def fix_retry(t):
+    mark = TAG + ": retry"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^static volatile LONG s_connCancel\[MAX_ENCODERS\];[^\n]*\n", lambda m: m.group(0) + '#define AC_MAX_RETRY 180   /* altacast_fixes: retry: automatic reconnects before giving up */\nstatic volatile LONG s_retryCount[MAX_ENCODERS]; /* automatic reconnects since the last success or manual connect */\n', 'retry counter')
+    t = sub_once(t, r"(?m)^([ \t]*)g\[i\]->forcedDisconnect = false;\n(?=[ \t]*InterlockedIncrement\(&s_connThreads\);)", lambda m: m.group(0) + m.group(1) + 'if (i < MAX_ENCODERS) {\n' + m.group(1) + '\tInterlockedIncrement(&s_retryCount[i]);\n' + m.group(1) + '}\n', 'retry count')
+    t = sub_once(t, r"(?m)^([ \t]*)(w?sprintf)\( ?buf, \"Connecting in %d seconds\", timeout - timediff ?\);\n", lambda m: m.group(1) + m.group(2) + '(buf, "Connecting in %d seconds (%d/%d)", (int)(timeout - timediff), (int)(i < MAX_ENCODERS ? s_retryCount[i] + 1 : 1), AC_MAX_RETRY);\n', 'retry countdown')
+    t = sub_once(t, r"\t\telse if \(!ret\) \{\n\t\t\tg\[i\]->forcedDisconnect = true;\n\t\t\}\n", lambda m: '\t\telse if (!ret) {\n\t\t\tif (s_retryCount[i] >= AC_MAX_RETRY) {\t/* altacast_fixes: retry */\n\t\t\t\tInterlockedExchange(&s_retryCount[i], 0);\n\t\t\t\tg[i]->forcedDisconnect = false;\n\t\t\t\tg[i]->serverStatusCallback(g[i], (void *) "AutoConnect stopped (180 retries)");\n\t\t\t}\n\t\t\telse {\n\t\t\t\tg[i]->forcedDisconnect = true;\n\t\t\t}\n\t\t}\n\t\telse {\n\t\t\tInterlockedExchange(&s_retryCount[i], 0);\n\t\t}\n', 'retry limit')
+    t = sub_once(t, r"(?m)^([ \t]*)m_SpecificEncoder = iItem;\n", lambda m: m.group(0) + m.group(1) + 'if (iItem < MAX_ENCODERS) InterlockedExchange(&s_retryCount[iItem], 0);\t/* altacast_fixes: retry */\n', 'retry reset one')
+    t = sub_once(t, r"(?m)^([ \t]*)InterlockedExchange\(&s_connAllCancel, 0\);\n", lambda m: m.group(0) + m.group(1) + 'for (int r = 0; r < MAX_ENCODERS; r++) {\t/* altacast_fixes: retry */\n' + m.group(1) + '\tInterlockedExchange(&s_retryCount[r], 0);\n' + m.group(1) + '}\n', 'retry reset all')
+    return t
+
+
+# 下の Disconnect を押しても、再接続のタイマーは止めない (止めると個別の接続が再接続されない)
+def fix_timer(t):
+    mark = TAG + ": timer"
+    if mark in t:
+        return t
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*connected = false;\n[ \t]*m_ConnectCtrl\.SetWindowText\( ?\"Connect\" ?\);\n)"
+        r"(?:#ifndef _DEBUG\n)?[ \t]*KillTimer\( ?2 ?\);\n(?:#endif\n)?",
+        lambda m: m.group(1) + "        /* " + mark + ": the reconnect timer keeps running; Disconnect has cleared every pending reconnect */\n",
+        "reconnect timer",
+    )
+
+
+WAIT_CODE = r"""/* @TAG@: samedest: connects to the same server, port and mount point are started one after another, with a pause,
+ * so that the server has registered the first one when the second asks (otherwise it can accept both and cut one) */
+static void AcWaitSameDest(int i) {
+	DWORD	start = GetTickCount();
+
+	while (GetTickCount() - start < 15000 && !s_connCancel[i] && !s_connAllCancel) {
+		int		wait = 0;
+		DWORD	now = GetTickCount();
+		int		j;
+
+		for (j = 0; j < MAX_ENCODERS && j < @COUNT@; j++) {
+			if (j == i || @NULL@) {
+				continue;
+			}
+			if (@COND@) {
+				continue;
+			}
+			if (s_connBusy[j] && s_connSeq[j] < s_connSeq[i]) {
+				wait = 1;	/* it started first: let it finish */
+			}
+			else if (@CONN@ && now - (DWORD) s_connDone[j] < 2000) {
+				wait = 1;	/* it has just connected: give the server 2 seconds */
+			}
+		}
+		if (!wait) {
+			break;
+		}
+		Sleep(100);
+	}
+}
+
+"""
+
+
+def fix_samedest(t):
+    mark = TAG + ": samedest"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^static volatile LONG s_retryCount\[MAX_ENCODERS\];[^\n]*\n",
+                 lambda m: m.group(0) + "static volatile LONG s_connSeq[MAX_ENCODERS];    /* " + mark + ": order in which the connects started */\n"
+                 "static volatile LONG s_connSeqNext = 0;\n"
+                 "static volatile LONG s_connDone[MAX_ENCODERS];   /* GetTickCount() when the last connect attempt ended */\n", "samedest members")
+    code = WAIT_CODE.replace("@TAG@", TAG).replace("@COUNT@", "gMain.gNumEncoders").replace("@NULL@", "g[j] == NULL").replace("@COND@", "_stricmp(g[j]->gServer, g[i]->gServer) != 0 || strcmp(g[j]->gPort, g[i]->gPort) != 0 || strcmp(g[j]->gMountpoint, g[i]->gMountpoint) != 0").replace("@CONN@", "g[j]->weareconnected")
+    t = sub_once(t, r"(?m)^/\* [a-z]+_ui: connguard: connect one encoder", lambda m: code + m.group(0), "samedest function")
+    t = sub_once(t, r"\tInterlockedExchange\(&s_connCancel\[i\], 0\);\n\tif \(!g\[i\]->weareconnected\) \{\n",
+                 lambda m: "\tInterlockedExchange(&s_connCancel[i], 0);\n"
+                 "\tInterlockedExchange(&s_connSeq[i], InterlockedIncrement(&s_connSeqNext));\t/* " + mark + " */\n"
+                 "\tAcWaitSameDest(i);\n" + "\tif (!g[i]->weareconnected && !s_connCancel[i]) {\n", "samedest wait")
+    return sub_once(t, r"\tInterlockedExchange\(&s_connBusy\[i\], 0\);\n\}\n",
+                    lambda m: "\tInterlockedExchange(&s_connDone[i], (LONG) GetTickCount());\n" + m.group(0), "samedest done")
+
+
+# FLAC: 送信失敗で切断する (BF) / 前の接続の残りデータを次の接続と録音に書かない (BG)
+def fix_flacsend(t):
+    mark = TAG + ": flacsend"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(int sentbytes = sendToServer\(g, g->gSCSocket, \(char_t \*\) buffer, bytes, CODEC_TYPE\);)",
+                 lambda m: "if(encoder != g->flacEncoder) {\t/* " + mark + ": the tail of the previous connection is dropped */\n\t\treturn FLAC__STREAM_ENCODER_WRITE_STATUS_OK;\n\t}\n\n\t" + m.group(1), "flac stale")
+    t = sub_once(t, r"if\(sentbytes < 0\) \{\s*g->flacFailure = 1;\s*\}\s*else \{\s*g->flacFailure = 0;\s*\}",
+                 lambda m: "if(sentbytes < 0) {\t/* " + mark + ": stays set until the next connection */\n\t\tg->flacFailure = 1;\n\t}", "flac callback")
+    t = sub_once(t, r"FLAC__stream_encoder_finish\(g->flacEncoder\);\s*FLAC__stream_encoder_delete\(g->flacEncoder\);",
+                 lambda m: "FLAC__StreamEncoder\t*oldEncoder = g->flacEncoder;\n\n\t\t\tg->flacEncoder = NULL;\t/* " + mark + " */\n\t\t\tFLAC__stream_encoder_finish(oldEncoder);\n\t\t\tFLAC__stream_encoder_delete(oldEncoder);", "flac finish")
+    t = sub_once(t, r"FLAC__stream_encoder_set_ogg_serial_number\(g->flacEncoder, rand\(\)\);",
+                 lambda m: m.group(0) + "\n\t\tg->flacFailure = 0;\t/* " + mark + " */", "flac reset")
+    return sub_once(t, r"(if\(g->flacFailure\) \{\s*sentbytes = )0;",
+                    lambda m: m.group(1) + "-1;\t/* " + mark + " */", "flac disconnect")
+
+
+# ----------------------------------------------------------------------
+# 2. What can be edited while connected
+# ----------------------------------------------------------------------
+
+# Comment は接続中も編集できる
+def fix_comment(t):
+    mark = TAG + ": comment"
+    if mark in t:
+        return t
+    return sub_once(
+        t,
+        r"[ \t]*/\* altacast_ui: comment: locked while connected[^\n]*\n[ \t]*\{\n(?:[^\n]*\n){2}[ \t]*\}\n",
+        lambda m: "\t/* " + mark + ": the comment stays editable while connected */\n",
+        "comment lock",
+    )
+
+
+MARK_CONN = "altacast_connlock: lock"
+
+
+DEST_FUNC = """/* %s: while connected, the destination fields are greyed out
+ * (audio keeps going to the old destination, but the song title updates would go to the new one) */
+void CBasicSettings::ApplyDestLock() {
+	static const int ids[] = { IDC_SERVER_IP, IDC_SERVER_PORT, IDC_MOUNTPOINT, IDC_PASSWORD, IDC_SERVER_TYPE, IDC_USE_TLS, IDC_CLIENTCERT, IDC_CLIENTCERT_SELECT };
+
+	for (int i = 0; i < (int)(sizeof(ids) / sizeof(ids[0])); i++) {
+		CWnd *w = GetDlgItem(ids[i]);
+		if (w != NULL) w->EnableWindow(m_LockEncoder ? FALSE : TRUE);
+	}
+}
+
+""" % MARK_CONN
+
+
+REC_FUNCS = """void CAdvancedSettings::EnableDisable()
+{
+	EnableDisableCore();
+	ApplyRecLock();
+}
+
+/* %s: while connected, "Save as WAV" is greyed out (changing it would break the open archive file) */
+void CAdvancedSettings::ApplyRecLock()
+{
+	if (m_SavewavCtrl.GetSafeHwnd() == NULL) {
+		return;
+	}
+	m_SavewavCtrl.EnableWindow((m_LockWav || !m_Savestream) ? FALSE : TRUE);
+}
+
+void CAdvancedSettings::EnableDisableCore()
+{
+""" % MARK_CONN
+
+
+SNAP_DECL = """		/* %s: while connected, the destination and "Save as WAV" keep the running values */
+		char lk_srv[sizeof(lk->gServer)], lk_port[sizeof(lk->gPort)], lk_mnt[sizeof(lk->gMountpoint)], lk_pw[sizeof(lk->gPassword)];
+		char lk_tlsc[sizeof(lk->gTLSClientCert)], lk_styp[sizeof(lk->gServerType)];
+		int lk_tls = lk->gUseTLS, lk_sc = lk->gShoutcastFlag, lk_ic2 = lk->gIcecast2Flag, lk_wav = lk->gSaveAsWAV;
+		memcpy(lk_srv, lk->gServer, sizeof(lk_srv));
+		memcpy(lk_port, lk->gPort, sizeof(lk_port));
+		memcpy(lk_mnt, lk->gMountpoint, sizeof(lk_mnt));
+		memcpy(lk_pw, lk->gPassword, sizeof(lk_pw));
+		memcpy(lk_tlsc, lk->gTLSClientCert, sizeof(lk_tlsc));
+		memcpy(lk_styp, lk->gServerType, sizeof(lk_styp));
+""" % MARK_CONN
+
+
+SNAP_RESTORE = """			memcpy(lk->gServer, lk_srv, sizeof(lk_srv));
+			memcpy(lk->gPort, lk_port, sizeof(lk_port));
+			memcpy(lk->gMountpoint, lk_mnt, sizeof(lk_mnt));
+			memcpy(lk->gPassword, lk_pw, sizeof(lk_pw));
+			memcpy(lk->gTLSClientCert, lk_tlsc, sizeof(lk_tlsc));
+			memcpy(lk->gServerType, lk_styp, sizeof(lk_styp));
+			lk->gUseTLS = lk_tls;
+			lk->gShoutcastFlag = lk_sc;
+			lk->gIcecast2Flag = lk_ic2;
+			lk->gSaveAsWAV = lk_wav;
+"""
+
+
+for _name, _blk in (("DEST_FUNC", DEST_FUNC), ("REC_FUNCS", REC_FUNCS), ("SNAP_DECL", SNAP_DECL), ("SNAP_RESTORE", SNAP_RESTORE)):
+    if not _blk.isascii():
+        fail("internal: inserted C++ (%s) must be ASCII" % _name)
+
+
+def fix_conn_bs_h(t):
+    if MARK_CONN in t:
+        return t
+    return sub_once(t, r"([ \t]*)void ApplyEncoderLock\(\);\n",
+                    lambda m: m.group(0) + m.group(1) + "void ApplyDestLock();   /* " + MARK_CONN + " */\n",
+                    "BasicSettings.h ApplyEncoderLock")
+
+
+def fix_conn_bs_cpp(t):
+    if MARK_CONN in t:
+        return t
+    t = sub_once(t, r"(?m)^(/\* altacast_stability: lock: while connected[^\n]*\n)",
+                 lambda m: DEST_FUNC + m.group(1), "BasicSettings.cpp before ApplyEncoderLock")
+    t = sub_once(t, r"void CBasicSettings::ApplyEncoderLock\(\) \{\n",
+                 lambda m: m.group(0) + "\tApplyDestLock();   /* " + MARK_CONN + " */\n", "BasicSettings.cpp ApplyEncoderLock")
+    return t
+
+
+def fix_conn_adv_h(t):
+    if MARK_CONN in t:
+        return t
+    return sub_once(t, r"([ \t]*)void EnableDisable\(\);\n",
+                    lambda m: m.group(0)
+                    + m.group(1) + "void EnableDisableCore();   /* " + MARK_CONN + " */\n"
+                    + m.group(1) + "void ApplyRecLock();\n"
+                    + m.group(1) + "BOOL m_LockWav = FALSE;   /* TRUE while the encoder is connected */\n",
+                    "AdvancedSettings.h EnableDisable")
+
+
+def fix_conn_adv_cpp(t):
+    if MARK_CONN in t:
+        return t
+    return sub_once(t, r"void CAdvancedSettings::EnableDisable\(\)\s*\{\n", lambda m: REC_FUNCS, "AdvancedSettings.cpp EnableDisable")
+
+
+def fix_conn_config(t):
+    if MARK_CONN in t:
+        return t
+    t = sub_once(t, r"([ \t]*)advSettings->m_Savewav = g->gSaveAsWAV;\n",
+                 lambda m: m.group(0) + m.group(1) + "advSettings->m_LockWav = (g->weareconnected != 0) ? TRUE : FALSE;   /* " + MARK_CONN + " */\n",
+                 "Config.cpp GlobalsToDialog Savewav")
+    t = sub_once(t, r"([ \t]*)basicSettings->m_LockEncoder = now;\n",
+                 lambda m: m.group(0)
+                 + m.group(1) + "if (advSettings != NULL) {   /* " + MARK_CONN + " */\n"
+                 + m.group(1) + "\tadvSettings->m_LockWav = now;\n"
+                 + m.group(1) + "\tadvSettings->ApplyRecLock();\n"
+                 + m.group(1) + "}\n",
+                 "Config.cpp OnTimer")
+    return t
+
+
+def fix_conn_main(t):
+    if MARK_CONN in t:
+        return t
+    t = sub_once(t, r"[ \t]*pConfig->DialogToGlobals\(lk\);\n", lambda m: SNAP_DECL + m.group(0), "ProcessConfigDone DialogToGlobals")
+    t = sub_once(t, r"[ \t]*if \(lk_held\) \{\n", lambda m: m.group(0) + SNAP_RESTORE, "ProcessConfigDone lk_held")
+    return t
+
+
+# ----------------------------------------------------------------------
+# 3. Recording: log name, when and where the file is opened
+# ----------------------------------------------------------------------
+
 HELPERS_CODE = r"""/* @TAG@: logname: a log name in the standard form "<folder>\<prefix>_<number>" follows the encoder number
  * (delete, move and copy change the number). Any other name is a name the user chose and is kept. */
 static void acFollowLogName(char *name, int size, const char *defName, int number) {
@@ -465,6 +520,7 @@ static void acMakeDirs(const char *dir) {
 }
 
 """
+
 
 # コピー先: 自分で付けたログ名は末尾に番号を付ける (標準の名前は番号に追従する)
 COPYLOG_FUNC = r"""/* @TAG@: copylog: a log name the user chose gets the number of the copy, so that two encoders do not share a file */
@@ -605,112 +661,9 @@ def fix_record_ui(t):
     )
 
 
-REPLY_CODE = r"""/* @TAG@: reply: Icecast2 answers SOURCE with "HTTP/1.x 200 OK" when it accepts the connection.
-   Wait for that answer (the socket has a 10 second receive timeout). 1 = accepted. */
-static int acIcecast2Reply(SOCKET s, char *status, int statusSize) {
-	char	reply[2048];
-	char	line[128];
-	int		len = 0;
-	int		i = 0;
-	DWORD	start = GetTickCount();
-	const char	*p;
-
-	reply[0] = '\000';
-	while (len < (int) sizeof(reply) - 1) {
-		int		n = tlsc_recv(s, reply + len, (int) sizeof(reply) - 1 - len, 0);
-
-		if (n <= 0) {
-			break;
-		}
-		len += n;
-		reply[len] = '\000';
-		if (strstr(reply, "\r\n\r\n") || strstr(reply, "\n\n") || GetTickCount() - start >= 10000) {
-			break;
-		}
-	}
-
-	while (i < (int) sizeof(line) - 1 && reply[i] != '\000' && reply[i] != '\r' && reply[i] != '\n') {
-		line[i] = (reply[i] >= 32 && reply[i] < 127) ? reply[i] : '?';
-		i++;
-	}
-	line[i] = '\000';
-
-	if (!strncmp(line, "OK", 2)) {
-		return 1;
-	}
-	p = strchr(line, ' ');
-	if (!strncmp(line, "HTTP/", 5) && p != NULL && !strncmp(p + 1, "200", 3)) {
-		return 1;
-	}
-	if (line[0] == '\000') {
-		_snprintf(status, statusSize - 1, "No reply from server");
-	}
-	else {
-		_snprintf(status, statusSize - 1, "Server refused: %s", line);
-	}
-	status[statusSize - 1] = '\000';
-	return 0;
-}
-
-"""
-
-
-def fix_reply(t):
-    mark = TAG + ": reply"
-    if mark in t:
-        return t
-    code = REPLY_CODE.replace("@TAG@", TAG)
-    t = sub_once(t, r"(?m)^int connectToServer\(altacastGlobals \*g\) \{\n", lambda m: code + m.group(0), "reply helper")
-    return sub_once(
-        t,
-        r"(?m)^[ \t]*sendToServer\(g, g->gSCSocket, contentString, strlen\(contentString\), HEADER_TYPE\);\n",
-        lambda m: m.group(0) +
-        '\n'
-        '\tif(g->gIcecast2Flag) {\t/* altacast_fixes: reply */\n'
-        '\t\tchar\treason[160] = "";\n'
-        '\n'
-        '\t\tif(!acIcecast2Reply(g->gSCSocket, reason, sizeof(reason))) {\n'
-        '\t\t\tif(g->serverStatusCallback) {\n'
-        '\t\t\t\tg->serverStatusCallback(g, (void *) reason);\n'
-        '\t\t\t}\n'
-        '\n'
-        '\t\t\ttlsc_close(g->gSCSocket);\n'
-        '\t\t\tg->gSCSocket = 0;\n'
-        '\t\t\treturn 0;\n'
-        '\t\t}\n'
-        '\t}\n'
-        ,
-        "reply check",
-    )
-
-
-def fix_retry(t):
-    mark = TAG + ": retry"
-    if mark in t:
-        return t
-    t = sub_once(t, r"(?m)^static volatile LONG s_connCancel\[MAX_ENCODERS\];[^\n]*\n", lambda m: m.group(0) + '#define AC_MAX_RETRY 180   /* altacast_fixes: retry: automatic reconnects before giving up */\nstatic volatile LONG s_retryCount[MAX_ENCODERS]; /* automatic reconnects since the last success or manual connect */\n', 'retry counter')
-    t = sub_once(t, r"(?m)^([ \t]*)g\[i\]->forcedDisconnect = false;\n(?=[ \t]*InterlockedIncrement\(&s_connThreads\);)", lambda m: m.group(0) + m.group(1) + 'if (i < MAX_ENCODERS) {\n' + m.group(1) + '\tInterlockedIncrement(&s_retryCount[i]);\n' + m.group(1) + '}\n', 'retry count')
-    t = sub_once(t, r"(?m)^([ \t]*)(w?sprintf)\( ?buf, \"Connecting in %d seconds\", timeout - timediff ?\);\n", lambda m: m.group(1) + m.group(2) + '(buf, "Connecting in %d seconds (%d/%d)", (int)(timeout - timediff), (int)(i < MAX_ENCODERS ? s_retryCount[i] + 1 : 1), AC_MAX_RETRY);\n', 'retry countdown')
-    t = sub_once(t, r"\t\telse if \(!ret\) \{\n\t\t\tg\[i\]->forcedDisconnect = true;\n\t\t\}\n", lambda m: '\t\telse if (!ret) {\n\t\t\tif (s_retryCount[i] >= AC_MAX_RETRY) {\t/* altacast_fixes: retry */\n\t\t\t\tInterlockedExchange(&s_retryCount[i], 0);\n\t\t\t\tg[i]->forcedDisconnect = false;\n\t\t\t\tg[i]->serverStatusCallback(g[i], (void *) "AutoConnect stopped (180 retries)");\n\t\t\t}\n\t\t\telse {\n\t\t\t\tg[i]->forcedDisconnect = true;\n\t\t\t}\n\t\t}\n\t\telse {\n\t\t\tInterlockedExchange(&s_retryCount[i], 0);\n\t\t}\n', 'retry limit')
-    t = sub_once(t, r"(?m)^([ \t]*)m_SpecificEncoder = iItem;\n", lambda m: m.group(0) + m.group(1) + 'if (iItem < MAX_ENCODERS) InterlockedExchange(&s_retryCount[iItem], 0);\t/* altacast_fixes: retry */\n', 'retry reset one')
-    t = sub_once(t, r"(?m)^([ \t]*)InterlockedExchange\(&s_connAllCancel, 0\);\n", lambda m: m.group(0) + m.group(1) + 'for (int r = 0; r < MAX_ENCODERS; r++) {\t/* altacast_fixes: retry */\n' + m.group(1) + '\tInterlockedExchange(&s_retryCount[r], 0);\n' + m.group(1) + '}\n', 'retry reset all')
-    return t
-
-
-# 下の Disconnect を押しても、再接続のタイマーは止めない (止めると個別の接続が再接続されない)
-def fix_timer(t):
-    mark = TAG + ": timer"
-    if mark in t:
-        return t
-    return sub_once(
-        t,
-        r"(?m)^([ \t]*connected = false;\n[ \t]*m_ConnectCtrl\.SetWindowText\( ?\"Connect\" ?\);\n)"
-        r"(?:#ifndef _DEBUG\n)?[ \t]*KillTimer\( ?2 ?\);\n(?:#endif\n)?",
-        lambda m: m.group(1) + "        /* " + mark + ": the reconnect timer keeps running; Disconnect has cleared every pending reconnect */\n",
-        "reconnect timer",
-    )
-
-
+# ----------------------------------------------------------------------
+# 4. Recording: file name and contents
+# ----------------------------------------------------------------------
 
 TICK_CODE = r"""/* @TAG@: shortrec: milliseconds since start (0 where there is no clock) */
 static unsigned long acTick(void) {
@@ -756,59 +709,6 @@ def fix_shortrec(t):
         "\t}\n\n",
         "short recording",
     )
-
-
-WAIT_CODE = r"""/* @TAG@: samedest: connects to the same server, port and mount point are started one after another, with a pause,
- * so that the server has registered the first one when the second asks (otherwise it can accept both and cut one) */
-static void AcWaitSameDest(int i) {
-	DWORD	start = GetTickCount();
-
-	while (GetTickCount() - start < 15000 && !s_connCancel[i] && !s_connAllCancel) {
-		int		wait = 0;
-		DWORD	now = GetTickCount();
-		int		j;
-
-		for (j = 0; j < MAX_ENCODERS && j < @COUNT@; j++) {
-			if (j == i || @NULL@) {
-				continue;
-			}
-			if (@COND@) {
-				continue;
-			}
-			if (s_connBusy[j] && s_connSeq[j] < s_connSeq[i]) {
-				wait = 1;	/* it started first: let it finish */
-			}
-			else if (@CONN@ && now - (DWORD) s_connDone[j] < 2000) {
-				wait = 1;	/* it has just connected: give the server 2 seconds */
-			}
-		}
-		if (!wait) {
-			break;
-		}
-		Sleep(100);
-	}
-}
-
-"""
-
-
-def fix_samedest(t):
-    mark = TAG + ": samedest"
-    if mark in t:
-        return t
-    t = sub_once(t, r"(?m)^static volatile LONG s_retryCount\[MAX_ENCODERS\];[^\n]*\n",
-                 lambda m: m.group(0) + "static volatile LONG s_connSeq[MAX_ENCODERS];    /* " + mark + ": order in which the connects started */\n"
-                 "static volatile LONG s_connSeqNext = 0;\n"
-                 "static volatile LONG s_connDone[MAX_ENCODERS];   /* GetTickCount() when the last connect attempt ended */\n", "samedest members")
-    code = WAIT_CODE.replace("@TAG@", TAG).replace("@COUNT@", "gMain.gNumEncoders").replace("@NULL@", "g[j] == NULL").replace("@COND@", "_stricmp(g[j]->gServer, g[i]->gServer) != 0 || strcmp(g[j]->gPort, g[i]->gPort) != 0 || strcmp(g[j]->gMountpoint, g[i]->gMountpoint) != 0").replace("@CONN@", "g[j]->weareconnected")
-    t = sub_once(t, r"(?m)^/\* [a-z]+_ui: connguard: connect one encoder", lambda m: code + m.group(0), "samedest function")
-    t = sub_once(t, r"\tInterlockedExchange\(&s_connCancel\[i\], 0\);\n\tif \(!g\[i\]->weareconnected\) \{\n",
-                 lambda m: "\tInterlockedExchange(&s_connCancel[i], 0);\n"
-                 "\tInterlockedExchange(&s_connSeq[i], InterlockedIncrement(&s_connSeqNext));\t/* " + mark + " */\n"
-                 "\tAcWaitSameDest(i);\n" + "\tif (!g[i]->weareconnected && !s_connCancel[i]) {\n", "samedest wait")
-    return sub_once(t, r"\tInterlockedExchange\(&s_connBusy\[i\], 0\);\n\}\n",
-                    lambda m: "\tInterlockedExchange(&s_connDone[i], (LONG) GetTickCount());\n" + m.group(0), "samedest done")
-
 
 
 FITNAME_CODE = r"""/* @TAG@: fitname: a recording whose full path is longer than Windows accepts (259 bytes) cannot be opened.
@@ -873,16 +773,6 @@ def fix_fitname(t):
     return sub_once(t, r"(?m)^[ \t]*if\(g->gSaveAsWAV\) \{\n(?=[ \t]*strcat\(outputFile, \"\.wav\"\);)",
                     lambda m: "\tacFitRecName(outputFile, g->gSaveDirectory, g->encoderNumber);\t/* " + mark + " */\n"
                     + m.group(0), "fitname call")
-
-
-# BD: WAV の録音は、最初の音声を書く前にファイルを開く
-def fix_wav_first(t):
-    mark = TAG + ": wavfirst"
-    if mark in t:
-        return t
-    return sub_once(t, r"(?m)^([ \t]*)if \(g->gSaveFile\) \{\n(?=[ \t]*if\(g->gSaveAsWAV\) \{)",
-                    lambda m: m.group(1) + "if(g->gSaveAsWAV && g->gSaveDirectoryFlag && !g->gSaveFile) {\t/* " + mark +
-                    ": do not wait for the first encoded data */\n" + m.group(1) + "\topenArchiveFile(g);\n" + m.group(1) + "}\n" + m.group(0), "wav first")
 
 
 NEWNAME_CODE = r"""/* @TAG@: newname: never overwrite a recording. Create the file only if it does not exist yet, else try
@@ -962,28 +852,288 @@ def fix_newname(t):
                     lambda m: "g->gSaveFile = acFopenNew(outFilename, sizeof(outFilename));\t/* " + mark + " */", "newname call")
 
 
-# FLAC: 送信失敗で切断する (BF) / 前の接続の残りデータを次の接続と録音に書かない (BG)
-def fix_flacsend(t):
-    mark = TAG + ": flacsend"
+# BD: WAV の録音は、最初の音声を書く前にファイルを開く
+def fix_wav_first(t):
+    mark = TAG + ": wavfirst"
     if mark in t:
         return t
-    t = sub_once(t, r"(int sentbytes = sendToServer\(g, g->gSCSocket, \(char_t \*\) buffer, bytes, CODEC_TYPE\);)",
-                 lambda m: "if(encoder != g->flacEncoder) {\t/* " + mark + ": the tail of the previous connection is dropped */\n\t\treturn FLAC__STREAM_ENCODER_WRITE_STATUS_OK;\n\t}\n\n\t" + m.group(1), "flac stale")
-    t = sub_once(t, r"if\(sentbytes < 0\) \{\s*g->flacFailure = 1;\s*\}\s*else \{\s*g->flacFailure = 0;\s*\}",
-                 lambda m: "if(sentbytes < 0) {\t/* " + mark + ": stays set until the next connection */\n\t\tg->flacFailure = 1;\n\t}", "flac callback")
-    t = sub_once(t, r"FLAC__stream_encoder_finish\(g->flacEncoder\);\s*FLAC__stream_encoder_delete\(g->flacEncoder\);",
-                 lambda m: "FLAC__StreamEncoder\t*oldEncoder = g->flacEncoder;\n\n\t\t\tg->flacEncoder = NULL;\t/* " + mark + " */\n\t\t\tFLAC__stream_encoder_finish(oldEncoder);\n\t\t\tFLAC__stream_encoder_delete(oldEncoder);", "flac finish")
-    t = sub_once(t, r"FLAC__stream_encoder_set_ogg_serial_number\(g->flacEncoder, rand\(\)\);",
-                 lambda m: m.group(0) + "\n\t\tg->flacFailure = 0;\t/* " + mark + " */", "flac reset")
-    return sub_once(t, r"(if\(g->flacFailure\) \{\s*sentbytes = )0;",
-                    lambda m: m.group(1) + "-1;\t/* " + mark + " */", "flac disconnect")
+    return sub_once(t, r"(?m)^([ \t]*)if \(g->gSaveFile\) \{\n(?=[ \t]*if\(g->gSaveAsWAV\) \{)",
+                    lambda m: m.group(1) + "if(g->gSaveAsWAV && g->gSaveDirectoryFlag && !g->gSaveFile) {\t/* " + mark +
+                    ": do not wait for the first encoded data */\n" + m.group(1) + "\topenArchiveFile(g);\n" + m.group(1) + "}\n" + m.group(0), "wav first")
 
 
-patch_file("MainWindow.cpp", lambda t: fix_samedest(fix_timer(fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_meter(t)))))))))
-patch_file("MainWindow.h", fix_copy_h)
-patch_file("resource.h", fix_copy_res)
-patch_file("altacast.rc", fix_copy_rc)
-patch_file("libaltacast/libaltacast.h", lambda t: fix_shortrec_h(fix_record_h(fix_lock_h(t))))
-patch_file("BasicSettings.cpp", fix_comment)
-patch_file("libaltacast/libaltacast.cpp", lambda t: fix_flacsend(fix_newname(fix_wav_first(fix_fitname(fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_lock_cpp(fix_wav_flush(fix_fifo(fix_cert(t))))))))))))))
+# WAV の録音も書くたびに書き出す
+def fix_wav_flush(t):
+    mark = TAG + ": wavflush"
+    if mark in t:
+        return t
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*)fwrite\(int_samples, sizeofData, 1, g->gSaveFile\);\n",
+        lambda m: m.group(0) + m.group(1) + "fflush(g->gSaveFile);\t/* " + mark + ": keep the WAV data current */\n",
+        "wav flush",
+    )
+
+
+# AT: WAV の録音は、約10秒ごとにヘッダー (長さ) も書き直す (異常終了しても長さ 0 の WAV にならない)
+def fix_wav_hdr(t):
+    mark = TAG + ": wavhdr"
+    if mark in t:
+        return t
+    t = sub_once(
+        t,
+        r"(?m)^(void closeArchiveFile\(altacastGlobals \*g\) \{\n)",
+        lambda m: (
+            "/* " + mark + ": rewrite the WAV header (lengths) about every 10 seconds, so that a file left by a crash is not a 0-length WAV */\n"
+            "static void acWavSync(altacastGlobals *g, int added) {\n"
+            "\tif(g->gSaveFile && g->written > 0 && (g->written / 1764000L) != ((g->written - added) / 1764000L)) {\n"
+            "\t\tstruct wavhead\th = wav_header;\n\n"
+            "\t\th.length = GUINT32_TO_LE(g->written + sizeof(struct wavhead) - 8);\n"
+            "\t\th.data_length = GUINT32_TO_LE(g->written);\n"
+            "\t\tfseek(g->gSaveFile, 0, SEEK_SET);\n"
+            "\t\tfwrite(&h, sizeof(struct wavhead), 1, g->gSaveFile);\n"
+            "\t\tfflush(g->gSaveFile);\n"
+            "\t\tfseek(g->gSaveFile, 0, SEEK_END);\n"
+            "\t}\n"
+            "}\n\n" + m.group(1)
+        ),
+        "wavhdr helper",
+    )
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*)g->written \+= sizeofData;\n",
+        lambda m: m.group(0) + m.group(1) + "acWavSync(g, sizeofData);\t/* " + mark + " */\n",
+        "wavhdr call",
+    )
+
+
+# ----------------------------------------------------------------------
+# 5. Encoder list: display, copy, number of encoders
+# ----------------------------------------------------------------------
+
+# 一覧: 起動・追加・削除・並び替えの直後に、チェックと各列を埋める (1秒のタイマーを待たない)
+def fix_list(t):
+    mark = TAG + ": list"
+    if mark in t:
+        return t
+
+    def call(m):
+        return m.group(1) + "UpdateExtraColumns();   /* " + mark + " */\n"
+
+    # startup
+    t = sub_once(t, r"altacast_init\(\s*g\[i\]\s*\);\n[ \t]*\}\n(?=\s*int\s+count = 0;)",
+                 lambda m: m.group(0) + "\n    UpdateExtraColumns();   /* " + mark + " */\n", "list startup")
+    # add
+    t = sub_once(t, r"(?m)^([ \t]*)altacast_init\(\s*g\[orig_index\]\s*\);\n",
+                 lambda m: m.group(0) + call(m), "list add")
+    # delete
+    t = sub_once(t, r"(?m)^([ \t]*)gMain\.gNumEncoders--;[^\n]*\n[ \t]*for\s*\([^\n]*\n(?:[ \t]*\{\n)?[ \t]*altacast_init\(\s*g\[i\]\s*\);\n[ \t]*\}\n",
+                 lambda m: m.group(0) + call(m), "list delete")
+    # move up / down
+    return sub_once(t, r"(?m)^([ \t]*)(?=m_Encoders\.SetItemState\(b, LVIS_SELECTED)",
+                    lambda m: m.group(1) + "UpdateExtraColumns();   /* " + mark + " */\n" + m.group(1), "list move")
+
+
+COPY_NAMES = {"@COUNT@": "gMain.gNumEncoders", "@ENC@": "g", "@NAME@": "gServName", "@CFG@": "gConfigFileName",
+              "@DEFCFG@": "altacast", "@LOG@": "gLogFile", "@SETLOG@": "setgLogFile(g[n], logName)", "@WRITE@": "writeConfigFile(g[n])", "@INIT@": "altacast_init"}
+
+
+# エンコーダー設定のコピー (右クリックメニュー Copy)
+COPY_ID = 40090
+
+
+COPY_CODE = r"""/* @TAG@: copy: stream name for a copy - add " (copy)", " (copy 2)" ... so that it differs from the others.
+ * A config value holds 255 bytes, so a long name is cut at a character boundary. */
+static void MakeCopyName(char *name, int size, int self) {
+	char	base[1024] = "";
+	char	cand[1100] = "";
+	int		k;
+
+	strncpy(base, name, sizeof(base) - 1);
+	for (k = 1; k <= MAX_ENCODERS + 1; k++) {
+		char	suffix[32] = "";
+		int		len = 0;
+		int		used = 0;
+		int		i;
+		int		limit;
+
+		if (k == 1) {
+			strcpy(suffix, " (copy)");
+		}
+		else {
+			sprintf(suffix, " (copy %d)", k);
+		}
+		limit = ((size - 1 < 255) ? size - 1 : 255) - (int) strlen(suffix);
+		while (base[len] != '\000') {
+			int step = (IsDBCSLeadByte((BYTE) base[len]) && base[len + 1] != '\000') ? 2 : 1;
+
+			if (len + step > limit) {
+				break;
+			}
+			len += step;
+		}
+		memcpy(cand, base, len);
+		strcpy(cand + len, suffix);
+		for (i = 0; i < @COUNT@ && i < MAX_ENCODERS; i++) {
+			if (i != self && @ENC@[i] != NULL && strcmp(@ENC@[i]->@NAME@, cand) == 0) {
+				used = 1;
+			}
+		}
+		if (!used) {
+			break;
+		}
+	}
+	strncpy(name, cand, size - 1);
+	name[size - 1] = '\000';
+}
+
+/* @TAG@: copy: add a copy of the selected encoder (all its settings) to the end of the list */
+void CMainWindow::OnPopupCopy() {
+	char	from[1100] = "";
+	char	to[1100] = "";
+	int		src;
+	int		n;
+
+	if (ConnectIsPending(this)) {
+		return;
+	}
+	src = m_Encoders.GetNextItem(-1, LVNI_SELECTED);
+	n = @COUNT@;
+	if (src < 0 || src >= n || src >= MAX_ENCODERS || @ENC@[src] == NULL) {
+		return;
+	}
+	if (n >= MAX_ENCODERS) {
+		MessageBox("You cannot add more than 10 encoders.", "Message", MB_OK);
+		return;
+	}
+	const char *cfg = @ENC@[src]->@CFG@;
+	if (cfg[0] == '\000') {
+		cfg = "@DEFCFG@";
+	}
+	_snprintf(from, sizeof(from) - 1, "%s_%d.cfg", cfg, @ENC@[src]->encoderNumber);
+	_snprintf(to, sizeof(to) - 1, "%s_%d.cfg", cfg, n + 1);
+	/* the new encoder reads the file of its number, so put the copy there first */
+	if (!CopyFileA(from, to, FALSE)) {
+		MessageBox("Cannot copy the config file of this encoder.", "Message", MB_OK);
+		return;
+	}
+	OnAddEncoder();
+	if (@COUNT@ != n + 1 || @ENC@[n] == NULL) {
+		return;
+	}
+	MakeCopyName(@ENC@[n]->@NAME@, sizeof(@ENC@[n]->@NAME@), n);
+	@WRITE@;
+	@INIT@(@ENC@[n]);
+	/* not checked: the copy still has the same mount point, so "Connect" must not start it by itself */
+	s_encUnchecked[n] = true;
+	UpdateExtraColumns();
+}
+
+"""
+
+
+def fix_copy_cpp(t):
+    mark = TAG + ": copy"
+    if mark in t:
+        return t
+    code = COPY_CODE.replace("@TAG@", TAG)
+    for k, v in COPY_NAMES.items():
+        code = code.replace(k, v)
+    t = sub_once(t, r"(?m)^void CMainWindow::OnPopupDelete\s*\(\s*\)", lambda m: code + m.group(0), "copy function")
+    return sub_once(t, r"(?m)^([ \t]*)ON_COMMAND\(\s*ID_POPUP_DELETE,\s*OnPopupDelete\s*\)\n",
+                    lambda m: m.group(0) + m.group(1) + "ON_COMMAND(ID_POPUP_COPY, OnPopupCopy)   /* " + mark + " */\n", "copy map")
+
+
+def fix_copy_h(t):
+    mark = TAG + ": copy"
+    if mark in t:
+        return t
+    return sub_once(t, r"(?m)^([ \t]*)afx_msg void OnPopupDelete\s*\(\s*\)\s*;[^\n]*\n",
+                    lambda m: m.group(0) + m.group(1) + "afx_msg void OnPopupCopy();   // " + mark + "\n", "copy declaration")
+
+
+def fix_copy_res(t):
+    if "ID_POPUP_COPY" in t:
+        return t
+    if re.search(r"\b%d\b" % COPY_ID, t):
+        P.fail("resource id %d is already used" % COPY_ID)
+    return sub_once(t, r"(?m)^#define ID_POPUP_DELETE[ \t]+40005[ \t]*\n",
+                    lambda m: m.group(0) + "#define ID_POPUP_COPY                   %d\n" % COPY_ID, "copy id")
+
+
+def fix_copy_rc(t):
+    if "ID_POPUP_COPY" in t:
+        return t
+    return sub_once(t, r'(?m)^([ \t]*)MENUITEM "Configure",[ \t]+ID_POPUP_CONFIGURE[ \t]*\n',
+                    lambda m: m.group(0) + m.group(1) + 'MENUITEM "Copy",                        ID_POPUP_COPY\n', "copy menu")
+
+
+def fix_enc_limit(t):
+    mark = TAG + ": enclimit"
+    if mark in t:
+        return t
+    # the encoder arrays hold MAX_ENCODERS entries: a larger (or negative) NumEncoders in the cfg writes outside them
+    return sub_once(t, r"(?m)^[ \t]*g->gNumEncoders = GetConfigVariable[^\n]*\"NumEncoders\"[^\n]*\n",
+                    lambda m: m.group(0) +
+                    "\t/* " + mark + " */\n"
+                    "\tif (g->gNumEncoders < 0) g->gNumEncoders = 0;\n"
+                    "\tif (g->gNumEncoders > MAX_ENCODERS) g->gNumEncoders = MAX_ENCODERS;\n", "enclimit")
+
+
+# ----------------------------------------------------------------------
+# 6. Level meter and AAC
+# ----------------------------------------------------------------------
+
+# メーターの準備ができるまで、録音の音量をメーターに渡さない
+def fix_meter(t):
+    mark = TAG + ": meter"
+    if mark in t:
+        return t
+    t = sub_once(
+        t,
+        r"(?m)^void UpdatePeak\(int peakL, int peakR\) \{\n",
+        lambda m: "/* " + mark + ": recording starts before the level meter is created */\n"
+        "static volatile LONG\ts_peakReady = 0;\n\n" + m.group(0) + "\tif (!s_peakReady) {\n\t\treturn;\n\t}\n",
+        "meter guard",
+    )
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*)s_meterReady = true;\n",
+        lambda m: m.group(0) + m.group(1) + "InterlockedExchange(&s_peakReady, 1);   /* " + mark + " */\n",
+        "meter ready",
+    )
+
+
+# AAC の一時バッファ
+def fix_fifo(t):
+    mark = TAG + ": fifo"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(g->samplesInput \* sizeof\(\s*float\s*\) \* )16\b",
+                 lambda m: m.group(1) + "64 /* " + mark + " */", "fifo size")
+    return sub_once(t, r"for\s*\(\s*int i = 0; i < numsamples; i\+\+\s*\)(?=\s*\{\s*g->faacFIFO\[currentFIFO\])",
+                    lambda m: "for (int i = 0; i < numsamples && currentFIFO < (int) (g->samplesInput * 64); i++)", "fifo limit")
+
+
+# file -> fixes, applied in this order
+P.patch_all([
+    ("MainWindow.cpp", [
+        fix_meter, fix_list, fix_copy_cpp, fix_copy_log, fix_record_ui, fix_retry, fix_timer, fix_samedest,
+        fix_conn_main,
+    ]),
+    ("MainWindow.h", [fix_copy_h]),
+    ("resource.h", [fix_copy_res]),
+    ("altacast.rc", [fix_copy_rc]),
+    ("libaltacast/libaltacast.h", [fix_lock_h, fix_record_h, fix_shortrec_h]),
+    ("BasicSettings.cpp", [fix_comment, fix_conn_bs_cpp]),
+    ("libaltacast/libaltacast.cpp", [
+        fix_fifo, fix_wav_flush, fix_lock_cpp, fix_record, fix_reply, fix_shortrec, fix_wav_hdr,
+        fix_enc_limit, fix_fitname, fix_wav_first, fix_newname, fix_flacsend,
+    ]),
+    ("BasicSettings.h", [fix_conn_bs_h]),
+    ("AdvancedSettings.h", [fix_conn_adv_h]),
+    ("AdvancedSettings.cpp", [fix_conn_adv_cpp]),
+    ("Config.cpp", [fix_conn_config]),
+])
+
 print(TAG + ": done")

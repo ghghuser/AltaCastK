@@ -26,11 +26,11 @@ import patchlib as P
 TAG = "altacast_encoders"
 P.init(TAG)
 SRC = P.SRC
-from patchlib import fail, sub_once, sub_n, after, patch_file, c_wide  # noqa: E402,F401
+from patchlib import fail, sub_once, sub_n, after, c_wide  # noqa: E402,F401
 
 
 # ----------------------------------------------------------------------
-# 1. AAC の Quality
+# AAC の Quality
 # ----------------------------------------------------------------------
 
 MARK_AAC = "altacast_encoders: aac"
@@ -86,7 +86,7 @@ def fix_aac_quality(t):
 
 
 # ----------------------------------------------------------------------
-# 2. OggVorbis の Quality
+# OggVorbis の Quality
 # ----------------------------------------------------------------------
 
 # Ogg Vorbis Quality is 0..10 (x0.1 -> libvorbis 0.0..1.0; anything >= 10 is clamped to the
@@ -142,7 +142,7 @@ def fix_ogg_default(t):
 
 
 # ----------------------------------------------------------------------
-# 3. Quality を encoder type ごとに記憶
+# Quality を encoder type ごとに記憶
 # ----------------------------------------------------------------------
 
 # The dialog has ONE Quality field for AAC (10..500) and for Ogg Vorbis / MP3 / FLAC (the
@@ -275,7 +275,7 @@ for _name, _blk in (("QMEM_LOAD", QMEM_LOAD), ("QMEM_SAVE", QMEM_SAVE), ("QMEM_D
 
 
 # ----------------------------------------------------------------------
-# 4. Ogg FLAC の拡張子
+# Ogg FLAC の拡張子
 # ----------------------------------------------------------------------
 
 def fix_flac_ext(t):
@@ -293,7 +293,7 @@ def fix_flac_ext(t):
 
 
 # ----------------------------------------------------------------------
-# 5. AAC Plus
+# AAC Plus
 # ----------------------------------------------------------------------
 
 MARK_AACP = TAG + ": aacp"
@@ -368,7 +368,7 @@ def fix_aacp(t):
 
 
 # ----------------------------------------------------------------------
-# 6. 使えない種類の表示 (DLLなし)
+# 使えない種類の表示 (DLLなし)
 # ----------------------------------------------------------------------
 
 MARK_AVAIL = TAG + ": avail"
@@ -672,7 +672,7 @@ def fix_avail_config(t):
 
 
 # ----------------------------------------------------------------------
-# 7. ドロップダウン
+# ドロップダウン
 # ----------------------------------------------------------------------
 
 MARK_UI = TAG + ": ui"
@@ -749,9 +749,14 @@ def fix_selendok_refresh(t):
 # apply
 # ----------------------------------------------------------------------
 
-patch_file("Config.cpp", lambda t: fix_avail_config(fix_qmem_config(t)))
-patch_file("BasicSettings.h", lambda t: fix_avail_header(fix_qmem_header(t)))
-patch_file("BasicSettings.cpp", lambda t: fix_dropdown_width(fix_selendok_refresh(fix_avail_cpp(fix_qmem_dialog(fix_ogg_ui(fix_aac_ui(t)))))))
-patch_file("libaltacast/libaltacast.cpp", lambda t: fix_aacp(fix_flac_ext(fix_ogg_default(fix_aac_quality(t)))))
-patch_file("altacast.rc", fix_unsorted_rc)
+# file -> fixes, applied in this order
+P.patch_all([
+    ("Config.cpp", [fix_qmem_config, fix_avail_config]),
+    ("BasicSettings.h", [fix_qmem_header, fix_avail_header]),
+    ("BasicSettings.cpp", [
+        fix_aac_ui, fix_ogg_ui, fix_qmem_dialog, fix_avail_cpp, fix_selendok_refresh, fix_dropdown_width,
+    ]),
+    ("libaltacast/libaltacast.cpp", [fix_aac_quality, fix_ogg_default, fix_flac_ext, fix_aacp]),
+    ("altacast.rc", [fix_unsorted_rc]),
+])
 print(TAG + ": done")

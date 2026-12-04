@@ -21,6 +21,10 @@ alc_04_ui.py - メイン画面と設定画面 (AltaCast)
                       設定ファイル (_N.cfg) の番号と、接続チェックも一緒に動く。接続中は押せない
   [エンコーダーの削除]
     9. 削除         下の行の接続チェックも一緒に詰める。開いている設定画面は閉じる
+  [安全対策]
+    10. 追加の上限    エンコーダーは10個まで
+    11. 接続処理中    削除・並び替え・追加・二重の接続を防ぐ
+    12. 長い設定値    配列があふれないように切る (Shift_JIS の途中では切らない)
 
 使い方:  python tools/alc_04_ui.py trunk/AltaCast/src
 冪等。アンカーが見つからなければエラーで停止。
@@ -35,11 +39,11 @@ import patchlib as P
 TAG = "altacast_ui"
 P.init(TAG)
 SRC = P.SRC
-from patchlib import fail, sub_once, sub_n, after, patch_file, c_wide  # noqa: E402,F401
+from patchlib import fail, sub_once, sub_n, after, c_wide  # noqa: E402,F401
 
 
 # ----------------------------------------------------------------------
-# 1. Time 列 (接続時間)
+# Time 列 (接続時間)
 # ----------------------------------------------------------------------
 
 MARK_TIME = TAG + ": time"
@@ -84,7 +88,7 @@ def fix_time_cpp(t):
 
 
 # ----------------------------------------------------------------------
-# 2. 列幅・並び順・チェック・ウィンドウサイズの記憶
+# 列幅・並び順・チェック・ウィンドウサイズの記憶
 # ----------------------------------------------------------------------
 
 MARK_COLW = TAG + ": colw"
@@ -238,7 +242,7 @@ def fix_colw_cpp(t):
 
 
 # ----------------------------------------------------------------------
-# 3. ウィンドウのサイズ変更
+# ウィンドウのサイズ変更
 # ----------------------------------------------------------------------
 
 def fix_resize_rc(t):
@@ -254,7 +258,7 @@ def fix_resize_rc(t):
 
 
 # ----------------------------------------------------------------------
-# 4. メーターの幅追従
+# メーターの幅追従
 # ----------------------------------------------------------------------
 
 MARK_METER = TAG + ": meter"
@@ -289,7 +293,7 @@ def fix_meter_h(t):
 
 
 # ----------------------------------------------------------------------
-# 5. メーター 無音で全点灯する問題
+# メーター 無音で全点灯する問題
 # ----------------------------------------------------------------------
 
 MARK_SILENCE = TAG + ": silence"
@@ -346,7 +350,7 @@ def fix_silence_h(t):
 
 
 # ----------------------------------------------------------------------
-# 6. Live Recording スピーカー選択時のソフトウェア音量
+# Live Recording スピーカー選択時のソフトウェア音量
 # ----------------------------------------------------------------------
 
 MARK_REC = TAG + ": rec"
@@ -498,7 +502,7 @@ def fix_rec_main(t):
 
 
 # ----------------------------------------------------------------------
-# 7. エンコーダーの Comment
+# エンコーダーの Comment
 # ----------------------------------------------------------------------
 
 MARK_COMMENT = TAG + ": comment"
@@ -702,7 +706,7 @@ def comment_main(t):
 
 
 # ----------------------------------------------------------------------
-# 8. エンコーダーの並び替え (Up / Down ボタン)
+# エンコーダーの並び替え (Up / Down ボタン)
 # ----------------------------------------------------------------------
 
 MARK_MOVE = TAG + ": move"
@@ -825,7 +829,7 @@ def fix_move_cpp(t):
 
 
 # ----------------------------------------------------------------------
-# 9. エンコーダーの削除 (接続チェックを一緒に詰める)
+# エンコーダーの削除 (接続チェックを一緒に詰める)
 # ----------------------------------------------------------------------
 
 MARK_DELETE = TAG + ": delete"
@@ -878,7 +882,7 @@ def fix_add_limit(t):
 
 
 # ----------------------------------------------------------------------
-# 10. 接続処理中の削除・並び替え・追加・二重接続を防ぐ
+# 接続処理中の削除・並び替え・追加・二重接続を防ぐ
 # ----------------------------------------------------------------------
 
 MARK_CONN = TAG + ": connguard"
@@ -928,7 +932,7 @@ def fix_conn_guard(t):
 
 
 # ----------------------------------------------------------------------
-# 11. 長い設定値で配列があふれないようにする
+# 長い設定値で配列があふれないようにする
 # ----------------------------------------------------------------------
 
 MARK_LONG = TAG + ": longvalue"
@@ -974,25 +978,21 @@ def fix_long_dialog(t):
 # apply
 # ----------------------------------------------------------------------
 
-patch_file("resource.h", comment_resource)
-patch_file("altacast.rc", lambda t: comment_rc(fix_resize_rc(t)))
-patch_file("BasicSettings.h", comment_bs_h)
-patch_file("BasicSettings.cpp", comment_bs_cpp)
-patch_file("Config.cpp", comment_config)
-patch_file("libaltacast/libaltacast.h", lambda t: comment_lib_h(fix_colw_libheader(t)))
-patch_file("libaltacast/libaltacast.cpp", lambda t: comment_lib_cpp(fix_colw_lib(t)))
-patch_file("MainWindow.h", lambda t: fix_colw_header(fix_time_header(t)))
-patch_file("MainWindow.cpp", lambda t: comment_main(fix_rec_main(fix_silence_main(fix_colw_cpp(fix_time_cpp(t))))))
-patch_file("FlexMeters.cpp", lambda t: fix_silence_cpp(fix_meter_cpp(t)))
-patch_file("FlexMeters.h", lambda t: fix_silence_h(fix_meter_h(t)))
-patch_file("resource.h", fix_move_resource)
-patch_file("altacast.rc", fix_move_rc)
-patch_file("MainWindow.h", fix_move_header)
-patch_file("MainWindow.cpp", fix_move_cpp)
-patch_file("MainWindow.cpp", fix_delete)
-patch_file("MainWindow.cpp", fix_add_limit)
-patch_file("MainWindow.cpp", fix_conn_guard)
-patch_file("libaltacast/libaltacast.cpp", fix_long_lib)
-patch_file("Config.cpp", fix_long_dialog)
-patch_file("MainWindow.cpp", fix_long_dialog)
+# file -> fixes, applied in this order
+P.patch_all([
+    ("resource.h", [comment_resource, fix_move_resource]),
+    ("altacast.rc", [fix_resize_rc, comment_rc, fix_move_rc]),
+    ("BasicSettings.h", [comment_bs_h]),
+    ("BasicSettings.cpp", [comment_bs_cpp]),
+    ("Config.cpp", [comment_config, fix_long_dialog]),
+    ("libaltacast/libaltacast.h", [fix_colw_libheader, comment_lib_h]),
+    ("libaltacast/libaltacast.cpp", [fix_colw_lib, comment_lib_cpp, fix_long_lib]),
+    ("MainWindow.h", [fix_time_header, fix_colw_header, fix_move_header]),
+    ("MainWindow.cpp", [
+        fix_time_cpp, fix_colw_cpp, fix_silence_main, fix_rec_main, comment_main, fix_move_cpp, fix_delete,
+        fix_add_limit, fix_conn_guard, fix_long_dialog,
+    ]),
+    ("FlexMeters.cpp", [fix_meter_cpp, fix_silence_cpp]),
+    ("FlexMeters.h", [fix_meter_h, fix_silence_h]),
+])
 print(TAG + ": done")

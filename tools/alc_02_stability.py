@@ -33,7 +33,7 @@ import patchlib as P
 TAG = "altacast_stability"
 P.init(TAG)
 SRC = P.SRC
-from patchlib import fail, sub_once, sub_n, after, patch_file, c_wide  # noqa: E402,F401
+from patchlib import fail, sub_once, sub_n, after, c_wide  # noqa: E402,F401
 
 
 # ----------------------------------------------------------------------
@@ -56,7 +56,7 @@ LONG_RUN_LIMIT_BYTES = "0xFF000000UL"   # same threshold as ShuiCast
 
 
 # ----------------------------------------------------------------------
-# 1. fflush
+# fflush
 # ----------------------------------------------------------------------
 
 def fix_fflush(t):
@@ -76,7 +76,7 @@ def fix_fflush(t):
 
 
 # ----------------------------------------------------------------------
-# 2. パスワード・曲名バッファ
+# パスワード・曲名バッファ
 # ----------------------------------------------------------------------
 
 PW_BLOCK = """{i}/*
@@ -142,7 +142,7 @@ def fix_password(t):
 
 
 # ----------------------------------------------------------------------
-# 3. 録音復旧 / 長時間録音の再起動
+# 録音復旧 / 長時間録音の再起動
 # ----------------------------------------------------------------------
 
 LONG_RUN_RESTART_CODE = """
@@ -304,7 +304,7 @@ for _name, _blk in (("REC_BLOCK", REC_BLOCK), ("PW_BLOCK", PW_BLOCK), ("SONG_BLO
 
 
 # ----------------------------------------------------------------------
-# 4. 接続中ロック
+# 接続中ロック
 # ----------------------------------------------------------------------
 
 MARK_LOCK = TAG + ": lock"
@@ -379,7 +379,7 @@ def fix_lock_config(t):
 
 
 # ----------------------------------------------------------------------
-# 5. 多重起動警告
+# 多重起動警告
 # ----------------------------------------------------------------------
 
 MARK_INST = TAG + ": instance"
@@ -436,7 +436,7 @@ def fix_instance(t):
 
 
 # ----------------------------------------------------------------------
-# 6. 設定ファイルのバックアップ
+# 設定ファイルのバックアップ
 # ----------------------------------------------------------------------
 
 MARK_BAK = TAG + ": backup"
@@ -557,7 +557,7 @@ def fix_backup(t):
 
 
 # ----------------------------------------------------------------------
-# 7. 設定ウィンドウを開いたまま接続 / 切断したときのロック
+# 設定ウィンドウを開いたまま接続 / 切断したときのロック
 # ----------------------------------------------------------------------
 
 MARK_WATCH = TAG + ": lockwatch"
@@ -660,14 +660,15 @@ def fix_watch_main_cpp(t):
 # apply
 # ----------------------------------------------------------------------
 
-patch_file("Config.cpp", fix_lock_config)
-patch_file("BasicSettings.h", fix_lock_header)
-patch_file("BasicSettings.cpp", fix_lock_cpp)
-patch_file("altacastStandalone.cpp", fix_instance)
-patch_file("libaltacast/libaltacast.cpp", lambda t: fix_backup(fix_password(fix_fflush(t))))
-patch_file("MainWindow.cpp", fix_recording)
-patch_file("Config.h", fix_watch_config_h)
-patch_file("Config.cpp", fix_watch_config_cpp)
-patch_file("MainWindow.h", fix_watch_main_h)
-patch_file("MainWindow.cpp", fix_watch_main_cpp)
+# file -> fixes, applied in this order
+P.patch_all([
+    ("Config.cpp", [fix_lock_config, fix_watch_config_cpp]),
+    ("BasicSettings.h", [fix_lock_header]),
+    ("BasicSettings.cpp", [fix_lock_cpp]),
+    ("altacastStandalone.cpp", [fix_instance]),
+    ("libaltacast/libaltacast.cpp", [fix_fflush, fix_password, fix_backup]),
+    ("MainWindow.cpp", [fix_recording, fix_watch_main_cpp]),
+    ("Config.h", [fix_watch_config_h]),
+    ("MainWindow.h", [fix_watch_main_h]),
+])
 print(TAG + ": done")
