@@ -18,6 +18,9 @@ alc_06_fixes.py - 追加の修正 (AltaCast)。05 の後に適用する
   14. 再接続タイマー 下の Disconnect を押した後も、個別の接続は自動再接続する
   15. 短い録音の削除 サーバーに切られた時、録音が1秒未満ならそのファイルを削除する
   16. 接続の間隔 同じ接続先 (サーバー・ポート・マウント) は、前の接続から2秒空けてつなぐ
+  17. 台数の上限   cfg の NumEncoders を 0～10 に直して読み込む
+  18. 長い録音名   開けない長さの録音ファイル名は切って「~番号」を付ける
+  19. WAV の最初   WAV の録音は、最初の音声を書く前にファイルを開く
 
 使い方:  python tools/alc_06_fixes.py trunk/AltaCast/src
 冪等。アンカーが見つからなければエラーで停止。
@@ -807,11 +810,85 @@ def fix_samedest(t):
 
 
 
+FITNAME_CODE = r"""/* @TAG@: fitname: a recording whose full path is longer than Windows accepts (259 bytes) cannot be opened.
+ * Cut the stream name part of "[date] name_hhmmss" and add "~<encoder number>", so that two encoders whose long
+ * names differ only in the cut part do not write to the same file. */
+static void acFitRecName(char *name, const char *dir, int number) {
+	char	tail[32] = "";
+	int		dirLen = (int) strlen(dir);
+	int		len = (int) strlen(name);
+	int		room;
+	int		keep;
+	int		p = 0;
+
+#ifdef WIN32
+	{
+		char	full[1100] = "";
+		DWORD	n = GetFullPathNameA(dir[0] != '\000' ? dir : ".", sizeof(full), full, NULL);
+
+		if (n > 0 && n < sizeof(full)) {
+			dirLen = (int) n;
+		}
+	}
+#endif
+	room = 259 - dirLen - 1 - 5;	/* separator and the longest extension (".flac") */
+	if (room > 250) {
+		room = 250;				/* one file name holds 255 bytes */
+	}
+	if (len <= room || len < 7) {
+		return;
+	}
+	_snprintf(tail, sizeof(tail) - 1, "~%d%s", number, name + len - 7);	/* the last 7 are "_hhmmss" */
+	keep = room - (int) strlen(tail);
+	if (keep < 12) {
+		return;					/* the folder itself is too long: let the open report the error */
+	}
+	while (p < len - 7) {
+		int step = 1;
+
+#ifdef WIN32
+		if (IsDBCSLeadByte((BYTE) name[p]) && name[p + 1] != '\000') {
+			step = 2;
+		}
+#endif
+		if (p + step > keep) {
+			break;
+		}
+		p += step;
+	}
+	strcpy(name + p, tail);
+}
+
+"""
+
+
+# AP: 長すぎる録音ファイル名は、開ける長さに切る
+def fix_fitname(t):
+    mark = TAG + ": fitname"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^int openArchiveFile\(altacastGlobals \*g\) \{\n",
+                 lambda m: FITNAME_CODE.replace("@TAG@", TAG) + m.group(0), "fitname helper")
+    return sub_once(t, r"(?m)^[ \t]*if\(g->gSaveAsWAV\) \{\n(?=[ \t]*strcat\(outputFile, \"\.wav\"\);)",
+                    lambda m: "\tacFitRecName(outputFile, g->gSaveDirectory, g->encoderNumber);\t/* " + mark + " */\n"
+                    + m.group(0), "fitname call")
+
+
+# BD: WAV の録音は、最初の音声を書く前にファイルを開く
+def fix_wav_first(t):
+    mark = TAG + ": wavfirst"
+    if mark in t:
+        return t
+    return sub_once(t, r"(?m)^([ \t]*)if \(g->gSaveFile\) \{\n(?=[ \t]*if\(g->gSaveAsWAV\) \{)",
+                    lambda m: m.group(1) + "if(g->gSaveAsWAV && g->gSaveDirectoryFlag && !g->gSaveFile) {\t/* " + mark +
+                    ": do not wait for the first encoded data */\n" + m.group(1) + "\topenArchiveFile(g);\n" + m.group(1) + "}\n" + m.group(0), "wav first")
+
+
 patch_file("MainWindow.cpp", lambda t: fix_samedest(fix_timer(fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_meter(t)))))))))
 patch_file("MainWindow.h", fix_copy_h)
 patch_file("resource.h", fix_copy_res)
 patch_file("altacast.rc", fix_copy_rc)
 patch_file("libaltacast/libaltacast.h", lambda t: fix_shortrec_h(fix_record_h(fix_lock_h(t))))
 patch_file("BasicSettings.cpp", fix_comment)
-patch_file("libaltacast/libaltacast.cpp", lambda t: fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_lock_cpp(fix_wav_flush(fix_fifo(fix_cert(t))))))))))
+patch_file("libaltacast/libaltacast.cpp", lambda t: fix_wav_first(fix_fitname(fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_lock_cpp(fix_wav_flush(fix_fifo(fix_cert(t))))))))))))
 print(TAG + ": done")
