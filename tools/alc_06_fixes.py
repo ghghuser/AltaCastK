@@ -1313,11 +1313,28 @@ def fix_manual_lib_cpp(t):
                     lambda m: m.group(0) + m.group(1) + "addConfigVariable(g, \"ManualMetadataUse\");   /* " + mark + " */\n", "libaltacast allow")
 
 
+# encoder settings window: bring it to the front when an encoder is opened (double click / Configure)
+def fix_cfgfront(t):
+    mark = TAG + ": cfgfront"
+    if mark in t:
+        return t
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*)configDialog->GlobalsToDialog\(g\[iItem\]\);\n[ \t]*configDialog->ShowWindow\(SW_SHOW\);\n",
+        lambda m: m.group(0)
+        + m.group(1) + "/* " + mark + " */\n"
+        + m.group(1) + "if (configDialog->IsIconic()) configDialog->ShowWindow(SW_RESTORE);\n"
+        + m.group(1) + "configDialog->BringWindowToTop();\n"
+        + m.group(1) + "configDialog->SetForegroundWindow();\n",
+        "configure to front",
+    )
+
+
 # file -> fixes, applied in this order
 P.patch_all([
     ("MainWindow.cpp", [
         fix_meter, fix_list, fix_copy_cpp, fix_copy_log, fix_record_ui, fix_retry, fix_timer, fix_samedest,
-        fix_conn_main, fix_metastart, fix_manual_main,
+        fix_conn_main, fix_metastart, fix_manual_main, fix_cfgfront,
     ]),
     ("MainWindow.h", [fix_copy_h]),
     ("resource.h", [fix_copy_res, fix_manual_res]),
