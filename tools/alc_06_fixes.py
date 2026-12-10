@@ -42,6 +42,10 @@ alc_06_fixes.py - 追加の修正と、接続中の固定 (AltaCast)。05 の後
     * AAC          一時バッファを広げ、上限を超えて書かない
     * Quality      数値以外は標準値にする (画面と OK の時)。OggVorbis は 0〜10 で 3、AAC は 1 以上で 100
 
+  [7. 曲名の入力画面 (Set / Lock Metadata)]
+    * 手入力       「Use manual metadata」のチェックを追加 (Lock Metadata の左)。外すと手入力の欄と Lock を灰色にして使わない
+                   (標準はオン。設定キー ManualMetadataUse。外して OK すると Lock も解除される)
+
 使い方:  python tools/alc_06_fixes.py trunk/AltaCast/src
 冪等。アンカーが見つからなければエラーで停止。
 """
@@ -1221,20 +1225,110 @@ def fix_metastart(t):
     )
 
 
+# ----------------------------------------------------------------------
+# 7. Set / Lock Metadata window: "Use manual metadata" check box
+# ----------------------------------------------------------------------
+
+MANUAL_ID = 1997
+
+
+def fix_manual_res(t):
+    if "IDC_MANUAL_USE" in t:
+        return t
+    if re.search(r"\b%d\b" % MANUAL_ID, t):
+        P.fail("resource id %d is already used" % MANUAL_ID)
+    return sub_once(t, r"(?m)^#define IDC_CLIENTCERT_SELECT[^\n]*\n",
+                    lambda m: m.group(0) + "#define IDC_MANUAL_USE                  %d\n" % MANUAL_ID, "manual id")
+
+
+def fix_manual_rc(t):
+    if "IDC_MANUAL_USE" in t:
+        return t
+    return sub_once(t, r'(?m)^([ \t]*)CONTROL[ \t]+"Lock Metadata",IDC_LOCK_METADATA[^\n]*\n',
+                    lambda m: m.group(1) + 'CONTROL         "Use manual metadata",IDC_MANUAL_USE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,12,120,10\n' + m.group(0), "manual check box")
+
+
+def fix_manual_edit_h(t):
+    mark = TAG + ": manual"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^([ \t]*)BOOL[ \t]+m_LockMetadata;\n",
+                 lambda m: m.group(0) + m.group(1) + "BOOL\tm_UseManual;   // " + mark + "\n", "EditMetadata.h member")
+    return sub_once(t, r"(?m)^([ \t]*)afx_msg void OnMetadisable\(\);\n",
+                    lambda m: m.group(0) + m.group(1) + "afx_msg void OnManualUse();   // " + mark + "\n", "EditMetadata.h handler")
+
+
+def fix_manual_edit_cpp(t):
+    mark = TAG + ": manual"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^([ \t]*)m_LockMetadata = FALSE;\n",
+                 lambda m: m.group(0) + m.group(1) + "m_UseManual = TRUE;   // " + mark + "\n", "EditMetadata ctor")
+    t = sub_once(t, r"(?m)^([ \t]*)DDX_Check\(pDX, IDC_LOCK_METADATA, m_LockMetadata\);\n",
+                 lambda m: m.group(0) + m.group(1) + "DDX_Check(pDX, IDC_MANUAL_USE, m_UseManual);   // " + mark + "\n", "EditMetadata DDX")
+    t = sub_once(t, r"(?m)^([ \t]*)ON_BN_CLICKED\(IDC_METADISABLE, OnMetadisable\)\n",
+                 lambda m: m.group(0) + m.group(1) + "ON_BN_CLICKED(IDC_MANUAL_USE, OnManualUse)   // " + mark + "\n", "EditMetadata map")
+    t = sub_once(t, r"(?m)^void CEditMetadata::OnFindwindow ?\(\)",
+                 lambda m: ("// " + mark + ": the check box switches the manual entry on and off\n"
+                            "void CEditMetadata::OnManualUse()\n{\n    UpdateData(TRUE);\n    UpdateRadio();\n}\n\n") + m.group(0), "EditMetadata handler body")
+    t = sub_once(t, r"(?m)^([ \t]*)m_MetadataCtrl\.EnableWindow\(TRUE\);\n[ \t]*m_LockMetadataCtrl\.EnableWindow\(TRUE\);\n",
+                 lambda m: (m.group(1) + "m_MetadataCtrl.EnableWindow(m_UseManual ? TRUE : FALSE);   // " + mark + "\n"
+                            + m.group(1) + "m_LockMetadataCtrl.EnableWindow(m_UseManual ? TRUE : FALSE);\n"
+                            + m.group(1) + "if (GetDlgItem(IDC_MANUAL_USE) != NULL) GetDlgItem(IDC_MANUAL_USE)->EnableWindow(TRUE);\n"), "EditMetadata enable")
+    return sub_once(t, r"(?m)^([ \t]*)m_MetadataCtrl\.EnableWindow\(FALSE\);\n[ \t]*m_LockMetadataCtrl\.EnableWindow\(FALSE\);\n",
+                    lambda m: m.group(0) + m.group(1) + "if (GetDlgItem(IDC_MANUAL_USE) != NULL) GetDlgItem(IDC_MANUAL_USE)->EnableWindow(FALSE);   // " + mark + "\n", "EditMetadata disable")
+
+
+def fix_manual_main(t):
+    mark = TAG + ": manual"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^([ \t]*)setLockedMetadataFlag\(&gMain, editMetadata->m_LockMetadata\);\n",
+                 lambda m: m.group(1) + "setLockedMetadataFlag(&gMain, (editMetadata->m_UseManual && editMetadata->m_LockMetadata) ? 1 : 0);   /* " + mark + ": off = no manual title */\n"
+                 + m.group(1) + "gMain.gManualUse = editMetadata->m_UseManual ? 1 : 0;\n", "manual flag")
+    t = sub_once(t, r"(?m)^([ \t]*)if\(strlen\(\(char \*\) LPCSTR\(pConfig->m_Metadata\)\) > 0\) \{\n",
+                 lambda m: m.group(1) + "if(pConfig->m_UseManual && strlen((char *) LPCSTR(pConfig->m_Metadata)) > 0) {\n", "manual set")
+    return sub_once(t, r"(?m)^([ \t]*)editMetadata->m_LockMetadata = gMain\.gLockSongTitle;\n",
+                    lambda m: m.group(0) + m.group(1) + "editMetadata->m_UseManual = gMain.gManualUse ? TRUE : FALSE;   /* " + mark + " */\n", "manual open")
+
+def fix_manual_lib_h(t):
+    mark = TAG + ": manual"
+    if mark in t:
+        return t
+    return sub_once(t, r"(?m)^([ \t]*)int[ \t]+gLockSongTitle;\n",
+                    lambda m: m.group(0) + m.group(1) + "int\tgManualUse;   /* " + mark + ": 0 = manual metadata is off */\n", "libaltacast.h member")
+
+
+def fix_manual_lib_cpp(t):
+    mark = TAG + ": manual"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^([ \t]*)g->gLockSongTitle = 0;\n",
+                 lambda m: m.group(0) + m.group(1) + "g->gManualUse = 1;   /* " + mark + " */\n", "libaltacast init")
+    t = sub_once(t, r"(?m)^([ \t]*)g->gLockSongTitle = GetConfigVariableLong\(g, g->gAppName, \"LockMetadataFlag\", 0, desc\);\n",
+                 lambda m: m.group(0) + m.group(1) + "g->gManualUse = GetConfigVariableLong(g, g->gAppName, \"ManualMetadataUse\", 1, desc);   /* " + mark + " */\n", "libaltacast read")
+    t = sub_once(t, r"(?m)^([ \t]*)PutConfigVariableLong\(g, g->gAppName, \"LockMetadataFlag\", g->gLockSongTitle\);\n",
+                 lambda m: m.group(0) + m.group(1) + "PutConfigVariableLong(g, g->gAppName, \"ManualMetadataUse\", g->gManualUse);   /* " + mark + " */\n", "libaltacast write")
+    return sub_once(t, r"(?m)^([ \t]*)addConfigVariable\(g, \"LockMetadataFlag\"\);\n",
+                    lambda m: m.group(0) + m.group(1) + "addConfigVariable(g, \"ManualMetadataUse\");   /* " + mark + " */\n", "libaltacast allow")
+
+
 # file -> fixes, applied in this order
 P.patch_all([
     ("MainWindow.cpp", [
         fix_meter, fix_list, fix_copy_cpp, fix_copy_log, fix_record_ui, fix_retry, fix_timer, fix_samedest,
-        fix_conn_main, fix_metastart,
+        fix_conn_main, fix_metastart, fix_manual_main,
     ]),
     ("MainWindow.h", [fix_copy_h]),
-    ("resource.h", [fix_copy_res]),
-    ("altacast.rc", [fix_copy_rc]),
-    ("libaltacast/libaltacast.h", [fix_lock_h, fix_record_h, fix_shortrec_h]),
+    ("resource.h", [fix_copy_res, fix_manual_res]),
+    ("altacast.rc", [fix_copy_rc, fix_manual_rc]),
+    ("EditMetadata.h", [fix_manual_edit_h]),
+    ("EditMetadata.cpp", [fix_manual_edit_cpp]),
+    ("libaltacast/libaltacast.h", [fix_lock_h, fix_record_h, fix_shortrec_h, fix_manual_lib_h]),
     ("BasicSettings.cpp", [fix_comment, fix_conn_bs_cpp, fix_qualnum_bs]),
     ("libaltacast/libaltacast.cpp", [
         fix_fifo, fix_wav_flush, fix_lock_cpp, fix_record, fix_reply, fix_shortrec, fix_wav_hdr,
-        fix_enc_limit, fix_fitname, fix_wav_first, fix_newname, fix_flacsend,
+        fix_enc_limit, fix_fitname, fix_wav_first, fix_newname, fix_flacsend, fix_manual_lib_cpp,
     ]),
     ("BasicSettings.h", [fix_conn_bs_h]),
     ("AdvancedSettings.h", [fix_conn_adv_h]),
